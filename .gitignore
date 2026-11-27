@@ -1,0 +1,44 @@
+# Temp
+tmp
+.tmp
+
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# TypeScript cache
+*.tsbuildinfo
+# rumdl cache
+.rumdl_cache
+
+# Dependencies
+node_modules
+
+# OS generated files
+.DS_STORE
+._*
+Thumbs.db
+
+# Editors stuff
+.idea/**
+.vscode/**
+!.vscode/extensions.json
+
+# Build stuff
+/dist
+/release
+
+# Testing
+/coverage
+/reports
+
+# env files
+.env*
+!.env.example
+
+# AI Agents
+.agents
+.claude
+CLAUDE.md
+.worktrees

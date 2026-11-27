@@ -1,0 +1,87 @@
+body {
+  width: 360px;
+  background: var(--surface);
+}
+
+.popup-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.popup-head h1 {
+  font-size: 14px;
+}
+
+.is-off .popup-section {
+  opacity: 0.55;
+}
+
+.popup-section {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.popup-section h2 {
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.popup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.popup-rule {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.popup-rule-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.popup-rule-name {
+  font-weight: 600;
+}
+
+.popup-rule-summary {
+  font-size: 12px;
+}
+
+.popup-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.popup-entry .truncate {
+  flex: 1;
+  min-width: 0;
+}
+
+.popup-empty {
+  color: var(--text-muted);
+}
+
+.popup-foot {
+  display: flex;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.popup-foot .button {
+  flex: 1;
+}

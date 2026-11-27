@@ -1,0 +1,49 @@
+{
+  "name": "chrome-commander",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Automate browser UI actions with rules, such as closing a tab when a page matches an HTML pattern.",
+  "scripts": {
+    "prepare": "if [ -x node_modules/.bin/husky ]; then bun --bun husky; fi",
+    "build": "bun scripts/build.ts",
+    "dev": "bun scripts/build.ts --watch",
+    "package": "bun scripts/package.ts",
+    "icons": "bun scripts/generate-icons.ts",
+    "lint:oxlint": "bun --bun oxlint --deny-warnings",
+    "lint:prettier": "prettier --check '**/*.{js,cjs,ts,mts,tsx,html,css,json,md}'",
+    "lint:rumdl": "rumdl check .",
+    "lint": "bun lint:oxlint && bun lint:prettier && bun lint:rumdl",
+    "format:oxlint": "bun --bun oxlint --fix",
+    "format:prettier": "prettier --write '**/*.{js,cjs,ts,mts,tsx,html,css,json,md}'",
+    "format:rumdl": "rumdl check --fix .",
+    "format": "bun format:oxlint && bun format:prettier && bun format:rumdl",
+    "typecheck": "tsc --noEmit && tsc --project src/tsconfig.json --noEmit",
+    "test": "bun test",
+    "test:e2e": "bun run build && bun test --path-ignore-patterns='**/node_modules/**' ./tests/e2e",
+    "check": "bun run typecheck && bun run lint && bun run test"
+  },
+  "dependencies": {
+    "valibot": "1.4.2"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "21.0.4",
+    "@stylistic/eslint-plugin": "5.10.0",
+    "@total-typescript/ts-reset": "0.6.1",
+    "@types/bun": "1.4.0",
+    "@types/chrome": "0.3.8",
+    "husky": "9.1.7",
+    "lint-staged": "17.3.0",
+    "oxlint": "1.79.0",
+    "oxlint-tsgolint": "7.0.2001",
+    "prettier": "3.9.6",
+    "rumdl": "0.2.57",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "bun@1.4.0",
+  "author": "Alex Ilyaev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexilyaev/chrome-commander.git"
+  }
+}

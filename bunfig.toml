@@ -1,0 +1,12 @@
+# Bun config for chrome-commander.
+[install]
+auto = "auto"
+
+[test]
+# Every test is bounded. This is Bun's default made explicit; the live-Chrome
+# tier passes its own timeout as the third `test()` argument.
+timeout = 5000
+# Default `bun test` is the fast/offline tier and never discovers the
+# live-Chrome suite. `bun run test:e2e` opts in by replacing this list with its
+# own `--path-ignore-patterns` flag; naming the file alone is not enough.
+pathIgnorePatterns = ["**/*.e2e.test.ts"]
