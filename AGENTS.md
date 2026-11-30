@@ -31,6 +31,11 @@ bun run check && bun run test:e2e
 the extension and drives it in a real headless Chrome; it is the only tier that
 proves a rule acts on a page, so run it for any change under `src/`.
 
+## Commits
+
+Commit straight to `master` and push it; this repository takes no branches or
+pull requests. Commit and push only when the user asks.
+
 ## TypeScript
 
 - No `any` and no `as` casts; the linter rejects both. Data that crosses a
@@ -66,7 +71,7 @@ proves a rule acts on a page, so run it for any change under `src/`.
 5. **Stored rules must stay loadable.** New fields get a default in the schema
    so rules saved by an older version still parse.
 6. **Do not widen permissions casually.** The manifest asks for `storage` and
-   `tabs`, and injects one content script. Say why in the PR if that changes.
+   `tabs`, and injects one content script. Say why in the commit message if that changes.
 7. **Content scripts are classic scripts.** `scripts/build.ts` bundles the
    content script as an IIFE and everything else as ES modules.
 
