@@ -15,6 +15,7 @@ import {
 } from '../src/ui/options/rule-transfer';
 import { formatRoute, parseRoute } from '../src/ui/options/route';
 import { dropIndex, moveCondition, moveItem } from '../src/ui/options/reorder';
+import { reloadIfRebuilt } from '../src/ui/options/reload-on-rebuild';
 import { validateRule } from '../src/ui/options/validate-rule';
 import { registerDom } from './lib/dom';
 import { makeRule } from './lib/fakes';
@@ -284,5 +285,44 @@ describe('sameValue', () => {
     expect(sameValue([], {})).toBe(false);
     expect(sameValue(null, {})).toBe(false);
     expect(sameValue(0, '0')).toBe(false);
+  });
+});
+
+describe('reloadIfRebuilt', () => {
+  const loaded = {
+    version: '0.1.0',
+    version_name: '0.1.0 (2026-11-30 10:00:00)',
+  };
+
+  async function run(
+    built: unknown,
+  ): Promise<{ result: boolean; reloads: number }> {
+    let reloads = 0;
+    const result = await reloadIfRebuilt({
+      loaded,
+      readBuilt: async () => built,
+      reload: () => {
+        reloads += 1;
+      },
+    });
+
+    return { result, reloads };
+  }
+
+  test('reloads when dist/ holds a newer build', async () => {
+    expect(
+      await run({
+        version: '0.1.0',
+        version_name: '0.1.0 (2026-11-30 11:00:00)',
+      }),
+    ).toEqual({ result: true, reloads: 1 });
+  });
+
+  test('leaves the build Chrome loaded alone', async () => {
+    expect(await run({ ...loaded })).toEqual({ result: false, reloads: 0 });
+  });
+
+  test('ignores a manifest it cannot read', async () => {
+    expect(await run('not a manifest')).toEqual({ result: false, reloads: 0 });
   });
 });

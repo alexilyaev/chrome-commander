@@ -33,6 +33,7 @@ import { sameValue } from '../../shared/same-value';
 import { splitUrlPatterns } from '../../shared/url-pattern';
 import { FILTER_FROM_RULES, matchesFilter } from './rule-filter';
 import { formatRoute, parseRoute, type Route } from './route';
+import { reloadIfRebuilt } from './reload-on-rebuild';
 import { validateRule } from './validate-rule';
 
 type View = 'rules' | 'activity';
@@ -55,6 +56,22 @@ const store = chrome.storage.local;
 const app = byId('app', HTMLElement);
 const tabs = byId('tabs', HTMLElement);
 const master = byId('master', HTMLElement);
+
+const manifest = chrome.runtime.getManifest();
+
+byId('version', HTMLElement).textContent =
+  `v${manifest.version_name ?? manifest.version}`;
+
+void reloadIfRebuilt({
+  loaded: manifest,
+  readBuilt: async () =>
+    (
+      await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })
+    ).json(),
+  reload: () => {
+    chrome.runtime.reload();
+  },
+}).catch(() => false);
 
 let rules: Rule[] = [];
 let settings: Settings = DEFAULT_SETTINGS;

@@ -10,6 +10,8 @@
     "dev": "bun scripts/build.ts --watch",
     "package": "bun scripts/package.ts",
     "icons": "bun scripts/generate-icons.ts",
+    "chrome:reload": "scripts/chrome/live.sh reload",
+    "chrome:activity": "scripts/chrome/live.sh activity",
     "lint:oxlint": "bun --bun oxlint --deny-warnings",
     "lint:prettier": "prettier --check '**/*.{js,cjs,ts,mts,tsx,html,css,json,md}'",
     "lint:rumdl": "rumdl check .",

@@ -47,8 +47,23 @@ and the popup are read from `dist/` each time they open, so a page refresh
 shows the new UI. The service worker and the content script stay at the
 version Chrome loaded when the extension was last reloaded on
 `chrome://extensions`. The result is a new editor saving rules that old code
-runs: new fields are ignored and new log features are missing. An activity
-entry with an empty `runId` is the sign of it.
+runs: new fields are ignored and new log features are missing. The build time
+in the options page's lower-left corner tells: `chrome.runtime.getManifest()`
+returns the manifest Chrome loaded, not the one in `dist/`, so an older time
+than `dist/manifest.json`'s `version_name` means the extension needs a reload.
+An activity entry with an empty `runId` is another sign of it. So the options
+page compares the two when it opens (`fetch` of the extension's own
+`manifest.json` reads the file on disk) and calls `chrome.runtime.reload()`
+when they differ. A store install never differs, so it never reloads. The
+reload closes every open extension page, the options tab included.
+
+**AppleScript reaches one Chrome process, and not always yours.** With an
+automation browser running alongside (its own `--user-data-dir`), `tell
+application "Google Chrome"` went to that one. JavaScript it runs through
+`execute javascript` lands in an isolated world: the DOM is shared, but
+`chrome.*` is missing and page globals are not visible, and only a synchronous
+result comes back. A tab list walked while a reload closes a tab throws an
+invalid-index error, and `sips` ignores `--cropOffset`.
 
 **`onInstalled` also fires on every reload of an unpacked extension.** It is
 used to seed the example rule and to rewrite the activity log in the current

@@ -75,7 +75,18 @@ async function bundle(
   });
 }
 
-/** `package.json` owns the version and description, so they are never stated twice. */
+/** Local build time, e.g. `2026-11-29 20:16:05`. */
+function buildStamp(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/**
+ * `package.json` owns the version and description, so they are never stated
+ * twice. Chrome's `version` takes only numbers, so each build's time goes in
+ * `version_name`, which is what chrome://extensions and the options page show.
+ */
 async function writeManifest(): Promise<void> {
   const manifest: unknown = await Bun.file(join(SRC, 'manifest.json')).json();
   const { version, description } = await readPackageJson();
@@ -86,7 +97,16 @@ async function writeManifest(): Promise<void> {
 
   await Bun.write(
     join(DIST, 'manifest.json'),
-    `${JSON.stringify({ ...manifest, version, description }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        ...manifest,
+        version,
+        version_name: `${version} (${buildStamp(new Date())})`,
+        description,
+      },
+      null,
+      2,
+    )}\n`,
   );
 }
 

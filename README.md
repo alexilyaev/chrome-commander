@@ -132,21 +132,27 @@ The options page keeps the open rule in its address (`#rule=<id>`, or
 
 ## Development
 
-| Command             | What it does                                                  |
-| ------------------- | ------------------------------------------------------------- |
-| `bun run build`     | Transpile and assemble the unpacked extension in `dist/`.     |
-| `bun run dev`       | The same, rebuilding on every change.                         |
-| `bun run package`   | Minified build, zipped to `release/chrome-commander-<v>.zip`. |
-| `bun run typecheck` | Type-check the whole repo, then the extension source alone.   |
-| `bun run lint`      | oxlint, Prettier and rumdl.                                   |
-| `bun run format`    | Apply the fixes those three can make.                         |
-| `bun test`          | Unit tests. Fast and offline.                                 |
-| `bun run test:e2e`  | Build, then drive the extension in a real headless Chrome.    |
-| `bun run check`     | Type-check, lint and unit tests.                              |
-| `bun run icons`     | Redraw the PNG icons in `public/icons/`.                      |
+| Command                   | What it does                                                  |
+| ------------------------- | ------------------------------------------------------------- |
+| `bun run build`           | Transpile and assemble the unpacked extension in `dist/`.     |
+| `bun run dev`             | The same, rebuilding on every change.                         |
+| `bun run package`         | Minified build, zipped to `release/chrome-commander-<v>.zip`. |
+| `bun run typecheck`       | Type-check the whole repo, then the extension source alone.   |
+| `bun run lint`            | oxlint, Prettier and rumdl.                                   |
+| `bun run format`          | Apply the fixes those three can make.                         |
+| `bun test`                | Unit tests. Fast and offline.                                 |
+| `bun run test:e2e`        | Build, then drive the extension in a real headless Chrome.    |
+| `bun run check`           | Type-check, lint and unit tests.                              |
+| `bun run icons`           | Redraw the PNG icons in `public/icons/`.                      |
+| `bun run chrome:reload`   | macOS: reload the extension in your Chrome, report its build. |
+| `bun run chrome:activity` | macOS: print the latest activity from your Chrome.            |
 
-After a rebuild, press the reload button on the extension's card in
-`chrome://extensions`.
+After a rebuild, open or refresh the options page: when `dist/` holds a newer
+build than Chrome loaded, the page reloads the extension, which closes its own
+tabs, so open it again. The reload button on the extension's card in
+`chrome://extensions` does the same. Every build stamps its time into the
+manifest's `version_name`, shown on the card and in the options page's
+lower-left corner, so you can tell whether Chrome is running the latest build.
 
 `bun run test:e2e` needs Google Chrome. It finds the default install, or set
 `CHROME_PATH` to the executable. Each run uses a throwaway profile, so it never
@@ -163,7 +169,7 @@ src/
   background/          Service worker: tab actions, loop guard, activity log
   ui/                  Popup and options page
 public/                Files copied to dist/ as they are (icons)
-scripts/               Build, package and icon generation
+scripts/               Build, package and icon generation; chrome/ drives your own Chrome
 tests/                 Unit tests, plus tests/e2e for the live-Chrome suite
 docs/                  Architecture, design decisions, and Chrome and tooling notes
 ```

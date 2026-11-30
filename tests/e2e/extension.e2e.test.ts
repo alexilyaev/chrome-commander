@@ -30,6 +30,7 @@ import {
 } from '../../src/shared/storage';
 import { type Browser, launchChrome, waitFor } from '../lib/chrome-harness';
 import { makeRule } from '../lib/fakes';
+import packageJson from '../../package.json';
 
 const DIST = join(import.meta.dir, '..', '..', 'dist');
 const SCREENSHOT_DIR = process.env.CC_SCREENSHOT_DIR;
@@ -596,6 +597,16 @@ describe('extension pages', () => {
     );
 
     expect(listed).toBe(true);
+
+    const version = String(
+      await browser.evaluate(
+        control,
+        `document.getElementById('version').textContent`,
+      ),
+    );
+
+    expect(version).toStartWith(`v${packageJson.version} (`);
+    expect(version).toMatch(/\(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\)$/);
 
     const result = await browser.evaluate(
       control,

@@ -82,6 +82,46 @@ proves a rule acts on a page, so run it for any change under `src/`.
   after the action that causes it. `docs/notes.md` lists the races this has
   already caused. After fixing a flaky test, run the suite several times.
 
+## Checking a change in the user's own Chrome
+
+`bun run test:e2e` stays the gate. When the user asks to see a change in their
+own Chrome, or a bug only shows there, use `scripts/chrome/live.sh` (macOS
+only). It drives the unpacked extension through AppleScript:
+
+```sh
+bun run build            # The edit hook in .claude/settings.json also builds.
+bun run chrome:reload    # Reload the extension; report the build Chrome runs.
+bun run chrome:activity  # The latest activity entries, steps included.
+```
+
+It tries the fast way first and falls back on its own:
+
+1. **JavaScript from Apple Events** (Chrome's View → Developer → Allow
+   JavaScript from Apple Events). The script reads the page's text and prints
+   it. `chrome:reload` exits 1 when Chrome runs a different build from `dist/`.
+   These scripts run in an isolated world without `chrome.*`, so they read and
+   click the rendered page; they cannot call extension APIs.
+2. **Window screenshots**, when that setting is off. The script prints the path
+   of a PNG; open it and read the version in the lower-left corner, or the
+   Activity table. It needs Screen Recording permission for the terminal.
+   `CC_MODE=screenshot` forces this path.
+
+Exit code 2 means it could not check. Tell the user why rather than working
+around it.
+
+- **Touch only the extension's own pages.** Do not run JavaScript in, reload or
+  screenshot any other tab, and never take a full-screen screenshot: it
+  captures whatever else the user has open. Window screenshots still show the
+  user's tab titles; keep them out of anything you send elsewhere.
+- **More than one Chrome process means AppleScript may reach the wrong one**,
+  such as an automation browser with its own profile. The script refuses; ask
+  the user to close the others, and do not close them yourself.
+- **A reload closes every extension tab and cuts off content scripts in open
+  pages**; the script reopens the options page. Pages the user has open need a
+  refresh before rules apply in them again.
+- **Never write to the Chrome profile directory.** To read storage another way,
+  copy it to a temporary folder first.
+
 ## Comments
 
 Write a comment only for what the code cannot say: a constraint, a browser
