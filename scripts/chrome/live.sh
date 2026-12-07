@@ -11,7 +11,9 @@
 set -u
 
 root=${0:a:h:h:h}
-id=${CC_EXTENSION_ID:-gllpgggnkgicldkogklokpompncdkabg}
+# Chrome derives an unpacked extension's id from its folder path (see
+# docs/notes.md), so this follows the checkout wherever it lives.
+id=${CC_EXTENSION_ID:-$(printf %s "$root/dist" | shasum -a 256 | cut -c1-32 | tr 0-9a-f a-p)}
 url="chrome-extension://$id/options.html"
 shots=${CC_SHOT_DIR:-${${TMPDIR:-/tmp}%/}/chrome-commander-shots}
 command=${1:-reload}
