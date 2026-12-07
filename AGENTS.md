@@ -33,7 +33,7 @@ proves a rule acts on a page, so run it for any change under `src/`.
 
 ## Commits
 
-Commit straight to `master` and push it; this repository takes no branches or
+Commit straight to `main` and push it; this repository takes no branches or
 pull requests. Commit and push only when the user asks.
 
 ## TypeScript
