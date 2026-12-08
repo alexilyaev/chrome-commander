@@ -85,3 +85,14 @@ body {
 .popup-foot .button {
   flex: 1;
 }
+
+.popup-sync-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 14px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 12.5px;
+}

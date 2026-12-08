@@ -109,6 +109,57 @@ is required.
 **No `any` and no `as`.** Types come from valibot schemas at every boundary,
 which is also what keeps stored data from older versions safe to read.
 
+## File sync
+
+**The File System Access API, not native messaging or `chrome.storage.sync`.**
+It needs no new permission and no helper program, and it reaches a file the
+user chooses, such as one in a folder both profiles can see. `storage.sync`
+would only share rules between profiles signed in to the same Google account.
+
+**The service worker syncs, not only the options page.** The other profile's
+changes should arrive without opening the options page. A handle stored in
+IndexedDB works in the worker as long as Chrome still grants it; when it does
+not, the worker sets `needs-permission` and waits for a click in the options
+page.
+
+**Three-way, against the last agreed rules.** Without a base, an edit on one
+side and a deletion on the other look the same as a rule that one side never
+had. The base is stored per profile, so each profile merges from what it last
+saw.
+
+**Conflicts stop the sync rather than pick a winner.** Rules carry no edit time
+to compare, and losing a rule silently is worse than asking.
+
+**Merging adopts the file's id for a rule that differs only in its id.**
+Export and import give rules new ids, so two profiles that shared rules that
+way would otherwise get every such rule twice.
+
+**A file this version cannot fully read is never written.** Writing it back
+would drop the rules it rejected.
+
+**A new file is a folder and a name, not the save dialog.** The save dialog
+suggests the same name in every profile and replaces a file after one click,
+so a second profile could overwrite the first one's file. Picking a folder
+lets the extension check the name and offer to sync with a file already there.
+
+**One section for everything between rules and a file.** Import and Export
+sat in a row of their own above the sync controls, four file buttons with
+nothing saying how they differ. They now close the **Rules file** section,
+under the file that stays in sync, as **Import from file…** and **Download a
+copy** after "Or copy rules once, without syncing:". A bare "One-time copy"
+label read as a button that did nothing, and did not say what was copied.
+
+**One button per sync state; the rest under More.** The rule list's column is
+300 to 400 px wide, where four buttons wrap into two rows and the one that
+matters is lost among them. Each state shows the button that moves it on, as
+the primary one when the sync is stuck. Rename and Stop syncing are rare and
+go in a menu. Sync now joins them where another button leads and a sync by
+hand can still help, and is left out where it cannot (`needs-permission`).
+
+**The menu is a popover, not a `role="menu"`.** A list of buttons reached
+with Tab needs no script. A menu role would promise arrow keys and typeahead
+that two or three items do not need.
+
 ## Considered, not built
 
 From a look at how Tampermonkey lets a user script say when and where it runs.

@@ -25,11 +25,13 @@ without a browser.
 Everything is in `chrome.storage.local`, under three keys
 (`src/shared/storage.ts`).
 
-| Key        | Holds                               | Written by                    |
-| ---------- | ----------------------------------- | ----------------------------- |
-| `rules`    | The array of rules                  | Options page, popup (toggles) |
-| `settings` | `{ enabled }`, the master switch    | Options page, popup           |
-| `activity` | Up to 200 run entries, newest first | The service worker only       |
+| Key            | Holds                                                      | Written by                    |
+| -------------- | ---------------------------------------------------------- | ----------------------------- |
+| `rules`        | The array of rules                                         | Options page, popup (toggles) |
+| `settings`     | `{ enabled }`, the master switch                           | Options page, popup           |
+| `activity`     | Up to 200 run entries, newest first                        | The service worker only       |
+| `fileSync`     | The linked sync file's name and status                     | File sync (worker, options)   |
+| `fileSyncBase` | The rules as this profile and the file last agreed on them | File sync                     |
 
 The loop guard keeps its counters in `chrome.storage.session`, so they survive
 the service worker being stopped but not a browser restart.
@@ -147,6 +149,76 @@ One entry per run, keyed by a run id the content script generates
 - The page address is stored without its query string or fragment
   (`pageAddress`), on write and again on read, so entries from an older version
   are cleaned too.
+
+## File sync
+
+The user links a file from the options page (`src/ui/options/sync-flow.ts`):
+the folder picker and a name dialog for a new file (a taken name is linked as
+an existing file), the open picker for an existing one. **Rename…** calls
+`FileSystemFileHandle.move()` and stores the handle again when the folder is
+known (kept beside the file's handle by **New file…**; Chrome renames only with
+write access to the folder). A file linked on its own is moved instead
+(`moveToFile`): to the file Chrome's save window picks, and the old one is
+removed. The
+`FileSystemFileHandle` goes into IndexedDB (`src/shared/sync-handle.ts`),
+which the service worker and the pages share; `chrome.storage` cannot hold a
+handle. The file uses the export format, with ids kept.
+
+`syncWithFile` (`src/shared/file-sync.ts`) is a three-way merge against
+`fileSyncBase` (`planMerge` in `src/shared/rule-merge.ts`):
+
+- Only one side changed since the base: that side wins whole, order included.
+- Both changed: per rule, the side that changed it wins; a rule changed, or
+  deleted, differently on both sides is a conflict. A conflict writes nothing
+  and sets the status to `conflict`; the options page settles it with the
+  user, rule by rule, and commits through `linkFile`.
+- The file is re-read just before it is written. If another profile changed it
+  in between, the merge runs again (up to three times).
+- A file that is not a rules file, comes from a newer version, or holds a rule
+  this version rejects, is never written; the status says why.
+- An emptied file is filled again from this profile.
+
+The rules, the base and the status are stored in one `set`, so no reader sees
+rules without the base that goes with them. Syncs run one at a time per
+profile under the Web Lock `chrome-commander-file-sync`; the lock does not
+reach the other profile, hence the re-read.
+
+Who runs it:
+
+| Where          | When                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------- |
+| Service worker | Rules changed (after 300 ms), startup, and on window focus, tab activation and tab loading, at most every 5 s |
+| Options page   | On opening, focus and becoming visible; Sync now; after Allow access                                          |
+
+Pages change rules through `updateRules`, which reads the stored rules first,
+so a page's stale copy cannot undo rules the sync brought in. The options page
+asks before saving a rule that changed in storage since its editor opened.
+
+When the handle's permission is not `granted`, the sync stops at
+`needs-permission` and the options page asks for it on a click; only a page
+can.
+
+The options page shows all of this in one section under the rule list,
+**Rules file** (`src/ui/options/sync-panel.ts`), which is drawn from the
+status alone:
+
+| Status             | Button in view            | Under More                      |
+| ------------------ | ------------------------- | ------------------------------- |
+| Not linked         | New file…, Existing file… | (no menu)                       |
+| `ok`               | Sync now                  | Rename…, Stop syncing           |
+| `needs-permission` | Allow access              | Rename…, Stop syncing           |
+| `conflict`         | Resolve…                  | Sync now, Rename…, Stop syncing |
+| `missing`          | Choose file…              | Sync now, Stop syncing          |
+| `invalid`, `error` | Sync now                  | Rename…, Stop syncing           |
+
+Import from file… and Export, the one-time copies, close the
+section in every state. Sync now pressed by hand shows **Syncing…** for at
+least 400 ms, keeps the focus (it is `aria-disabled`, not `disabled`), and
+the `ok` status then adds "Checked the file just now" unless the check synced
+a change, which already shows as the last change. The
+More menu is a `popover` placed with CSS anchor positioning; Chrome closes it
+on Escape or a click elsewhere, and each item closes it through
+`popovertargetaction="hide"`, so it needs no script.
 
 ## Safeguards
 

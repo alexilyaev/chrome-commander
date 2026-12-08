@@ -1,5 +1,13 @@
 import { createRule, duplicateRule } from '../../shared/defaults';
 import {
+  FILE_SYNC_KEY,
+  type FileSyncState,
+  loadFileSyncState,
+  syncWithFile,
+  UNLINKED_STATE,
+  unlinkFile,
+} from '../../shared/file-sync';
+import {
   describeThen,
   describeUrlPatterns,
   describeWhen,
@@ -15,11 +23,20 @@ import {
   loadRules,
   loadSettings,
   RULES_KEY,
-  saveRules,
   saveSettings,
   type Settings,
   SETTINGS_KEY,
+  updateRules,
 } from '../../shared/storage';
+import {
+  chromeFileSyncDeps,
+  clearFolder,
+  fileFromHandle,
+  loadFolder,
+  loadHandle,
+  saveFolder,
+  saveHandle,
+} from '../../shared/sync-handle';
 import { button, byId, type Child, h, textInput, toggle } from '../dom';
 import { renderActivity } from './activity-view';
 import { renderRuleEditor, syncSaveState } from './rule-editor';
@@ -35,6 +52,24 @@ import { FILTER_FROM_RULES, matchesFilter } from './rule-filter';
 import { formatRoute, parseRoute, type Route } from './route';
 import { reloadIfRebuilt } from './reload-on-rebuild';
 import { validateRule } from './validate-rule';
+import {
+  askFileName,
+  chooseMode,
+  confirmFill,
+  nameTaken,
+  resolveConflict,
+} from './sync-dialogs';
+import {
+  type FlowResult,
+  linkExistingFile,
+  linkNewFile,
+  type PickedFile,
+  type PickedFolder,
+  renameLinkedFile,
+  resolveSyncConflicts,
+  type SyncUi,
+} from './sync-flow';
+import { type ManualSync, renderSyncPanel } from './sync-panel';
 
 type View = 'rules' | 'activity';
 
@@ -76,6 +111,13 @@ void reloadIfRebuilt({
 let rules: Rule[] = [];
 let settings: Settings = DEFAULT_SETTINGS;
 let activity: ActivityEntry[] = [];
+let fileSync: FileSyncState = UNLINKED_STATE;
+const fileSyncDeps = chromeFileSyncDeps(store);
+/**
+ * Kept across renders and redrawn on its own, so a sync that needs the user
+ * shows even while a rule has unsaved edits.
+ */
+const syncSlot = h('div', { class: 'sync-slot' });
 let view: View = 'rules';
 let draft: Draft | null = null;
 let notice = '';
@@ -127,9 +169,9 @@ function startNewRule(urlPattern = ''): void {
   render();
 }
 
-async function persistRules(next: Rule[]): Promise<void> {
-  rules = next;
-  await saveRules(store, next);
+/** Change the stored rules, not this page's copy, which may be behind. */
+async function persistRules(change: (stored: Rule[]) => Rule[]): Promise<void> {
+  rules = await updateRules(store, change);
 }
 
 async function saveDraft(): Promise<void> {
@@ -147,14 +189,27 @@ async function saveDraft(): Promise<void> {
   }
 
   const saved = structuredClone(draft.rule);
-  const exists = rules.some((rule) => rule.id === saved.id);
+  const stored = rules.find((rule) => rule.id === saved.id);
+
+  // The sync file, or another tab, may have changed it since it was opened.
+  if (
+    !draft.isNew &&
+    !sameValue(stored ?? null, draft.opened) &&
+    !confirm(
+      stored
+        ? `“${ruleTitle(stored)}” was changed elsewhere, for example in the sync file, since you opened it. Save your version over it?`
+        : 'This rule was deleted elsewhere, for example in the sync file, since you opened it. Save it again?',
+    )
+  ) {
+    return;
+  }
 
   draft = editing(saved, false);
   notice = `Saved “${ruleTitle(saved)}”.`;
-  await persistRules(
-    exists
-      ? rules.map((rule) => (rule.id === saved.id ? saved : rule))
-      : [...rules, saved],
+  await persistRules((current) =>
+    current.some((rule) => rule.id === saved.id)
+      ? current.map((rule) => (rule.id === saved.id ? saved : rule))
+      : [...current, saved],
   );
   render();
 }
@@ -172,7 +227,7 @@ async function deleteDraft(): Promise<void> {
 
   draft = null;
   notice = 'Rule deleted.';
-  await persistRules(rules.filter((rule) => rule.id !== id));
+  await persistRules((current) => current.filter((rule) => rule.id !== id));
   render();
 }
 
@@ -189,7 +244,11 @@ async function duplicateDraft(): Promise<void> {
 
   draft = editing(copy, false);
   notice = `Duplicated as “${copy.name}”. The copy is switched off.`;
-  await persistRules(rules.toSpliced(index + 1, 0, copy));
+  await persistRules((current) => {
+    const at = current.findIndex((rule) => rule.id === original.id);
+
+    return at === -1 ? [...current, copy] : current.toSpliced(at + 1, 0, copy);
+  });
   render();
 }
 
@@ -202,8 +261,8 @@ async function setRuleEnabled(id: string, enabled: boolean): Promise<void> {
 
   notice = '';
 
-  await persistRules(
-    rules.map((rule) => (rule.id === id ? { ...rule, enabled } : rule)),
+  await persistRules((current) =>
+    current.map((rule) => (rule.id === id ? { ...rule, enabled } : rule)),
   );
   render();
 }
@@ -223,12 +282,285 @@ async function importRules(): Promise<void> {
     imported.rules.length === 0 && imported.rejected === 0
       ? 'That file does not contain any rules.'
       : `Imported ${imported.rules.length} rule(s).${skipped}`;
-  await persistRules([...rules, ...imported.rules]);
+  await persistRules((current) => [...current, ...imported.rules]);
   render();
 }
 
 function exportRules(): void {
   downloadText('chrome-commander-rules.json', serializeRules(rules));
+}
+
+const RULES_FILE_TYPES = [
+  {
+    description: 'Chrome Commander rules',
+    accept: { 'application/json': ['.json'] },
+  },
+];
+/** Chrome reopens the pickers in the folder last used with this id. */
+const PICKER_ID = 'chrome-commander-sync';
+
+function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function picked(
+  handle: FileSystemFileHandle,
+  folder: FileSystemDirectoryHandle | null,
+): PickedFile {
+  return {
+    file: fileFromHandle(handle),
+    remember: async () => {
+      await saveHandle(handle);
+      await (folder ? saveFolder(folder) : clearFolder());
+    },
+  };
+}
+
+async function findFile(
+  folder: FileSystemDirectoryHandle,
+  fileName: string,
+): Promise<FileSystemFileHandle | null> {
+  try {
+    return await folder.getFileHandle(fileName);
+  } catch (error) {
+    // A folder of that name is no file to sync with; creating one then fails,
+    // and the name is asked for again.
+    if (
+      error instanceof DOMException &&
+      (error.name === 'NotFoundError' || error.name === 'TypeMismatchError')
+    ) {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+function pickedFolder(folder: FileSystemDirectoryHandle): PickedFolder {
+  return {
+    name: folder.name,
+    has: async (fileName) => (await findFile(folder, fileName)) !== null,
+    file: async (fileName) =>
+      picked(await folder.getFileHandle(fileName, { create: true }), folder),
+  };
+}
+
+async function holds(
+  folder: FileSystemDirectoryHandle,
+  handle: FileSystemFileHandle,
+): Promise<boolean> {
+  const path = await folder.resolve(handle).catch(() => null);
+
+  return path?.length === 1;
+}
+
+/**
+ * Chrome renames a file in place only with write access to its folder, which
+ * a file made with New file… comes with. Asks again for an access that lapsed.
+ */
+async function canRenameInPlace(): Promise<boolean> {
+  const handle = await loadHandle();
+  const folder = await loadFolder();
+
+  if (!handle || !folder || !(await holds(folder, handle))) {
+    return false;
+  }
+
+  return (
+    (await handle.requestPermission({ mode: 'readwrite' })) === 'granted' &&
+    (await folder.requestPermission({ mode: 'readwrite' })) === 'granted'
+  );
+}
+
+async function renameRefusal(name: string): Promise<string | null> {
+  const handle = await loadHandle();
+  const folder = await loadFolder();
+
+  if (!handle || !folder) {
+    return 'The file is no longer linked.';
+  }
+
+  const existing = await findFile(folder, name);
+
+  // On a case-insensitive disk, a change of case finds the file itself.
+  return existing && !(await existing.isSameEntry(handle))
+    ? `“${folder.name}” already has a file named ${name}.`
+    : null;
+}
+
+async function pickRenamedFile(
+  currentName: string,
+): Promise<PickedFile | 'same' | null> {
+  const handle = await loadHandle();
+
+  if (!handle) {
+    return null;
+  }
+
+  try {
+    const next = await window.showSaveFilePicker({
+      id: PICKER_ID,
+      suggestedName: currentName,
+      startIn: handle,
+      types: RULES_FILE_TYPES,
+    });
+
+    return (await next.isSameEntry(handle)) ? 'same' : picked(next, null);
+  } catch (error) {
+    if (isAbort(error)) {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+const syncUi: SyncUi = {
+  pickFolder: async () => {
+    try {
+      return pickedFolder(
+        await window.showDirectoryPicker({ id: PICKER_ID, mode: 'readwrite' }),
+      );
+    } catch (error) {
+      if (isAbort(error)) {
+        return null;
+      }
+
+      throw error;
+    }
+  },
+  pickExistingFile: async () => {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        id: PICKER_ID,
+        types: RULES_FILE_TYPES,
+      });
+
+      return handle ? picked(handle, null) : null;
+    } catch (error) {
+      if (isAbort(error)) {
+        return null;
+      }
+
+      throw error;
+    }
+  },
+  askFileName,
+  nameTaken,
+  canRenameInPlace,
+  renameRefusal,
+  pickRenamedFile,
+  confirmFill,
+  chooseMode,
+  resolveConflict,
+};
+
+function showFlowResult(result: FlowResult): void {
+  if (result.kind !== 'cancelled') {
+    notice = result.message;
+    render();
+  }
+}
+
+/** Run one of the sync flows, and show how it went. */
+function runSyncFlow(flow: () => Promise<FlowResult>): void {
+  void flow()
+    .catch((error: unknown): FlowResult => ({
+      kind: 'failed',
+      message: `File sync failed: ${String(error)}`,
+    }))
+    .then(showFlowResult);
+}
+
+async function allowFileAccess(): Promise<void> {
+  const handle = await loadHandle();
+
+  if (handle && (await fileFromHandle(handle).allowWrite())) {
+    await syncWithFile(fileSyncDeps);
+  }
+}
+
+function syncNow(): void {
+  void syncWithFile(fileSyncDeps).catch((error: unknown) => {
+    console.error('File sync failed', error);
+  });
+}
+
+let manualSync: ManualSync = { busy: false, checkedAt: 0 };
+/** Long enough to see that the button did something on a fast sync. */
+const MIN_SYNCING_MS = 400;
+
+function syncNowPressed(): void {
+  if (manualSync.busy) {
+    return;
+  }
+
+  const startedAt = Date.now();
+
+  manualSync = { busy: true, checkedAt: manualSync.checkedAt };
+  renderSync();
+  void Promise.all([
+    syncWithFile(fileSyncDeps),
+    new Promise((resolve) => setTimeout(resolve, MIN_SYNCING_MS)),
+  ])
+    .then(([state]) => {
+      fileSync = state;
+    })
+    .catch((error: unknown) => {
+      console.error('File sync failed', error);
+    })
+    .finally(() => {
+      manualSync = { busy: false, checkedAt: startedAt };
+      renderSync();
+    });
+}
+
+function stopSyncing(): void {
+  if (
+    confirm(
+      `Stop syncing with ${fileSync.fileName}? Your rules stay here, and the file is left as it is.`,
+    )
+  ) {
+    void unlinkFile(fileSyncDeps).then(() => {
+      notice = 'Stopped syncing. The file was left as it is.';
+      render();
+    });
+  }
+}
+
+function renderSync(): void {
+  const focused = [...syncSlot.querySelectorAll('button')].findIndex(
+    (element) => element === document.activeElement,
+  );
+
+  syncSlot.replaceChildren(
+    renderSyncPanel(
+      fileSync,
+      {
+        onNewFile: () => {
+          runSyncFlow(() => linkNewFile(fileSyncDeps, syncUi));
+        },
+        onExistingFile: () => {
+          runSyncFlow(() => linkExistingFile(fileSyncDeps, syncUi));
+        },
+        onAllow: () => void allowFileAccess(),
+        onResolve: () => {
+          runSyncFlow(() => resolveSyncConflicts(fileSyncDeps, syncUi));
+        },
+        onRename: () => {
+          runSyncFlow(() => renameLinkedFile(fileSyncDeps, syncUi));
+        },
+        onSyncNow: syncNowPressed,
+        onStop: stopSyncing,
+        onImport: () => void importRules(),
+        onExport: exportRules,
+      },
+      Date.now(),
+      manualSync,
+    ),
+  );
+  // A redraw replaces the buttons; keep the keyboard where it was.
+  syncSlot.querySelectorAll('button')[focused]?.focus();
 }
 
 function flowLine(label: string, text: string): Child[] {
@@ -345,16 +677,7 @@ function sidebar(): HTMLElement {
           ),
         ]),
     list,
-    h('div', { class: 'sidebar-foot' }, [
-      button('Import', () => void importRules(), {
-        class: 'button button-quiet',
-        title: 'Add rules from a JSON file',
-      }),
-      button('Export', exportRules, {
-        class: 'button button-quiet',
-        title: 'Save all rules to a JSON file',
-      }),
-    ]),
+    syncSlot,
   ]);
 }
 
@@ -465,6 +788,7 @@ function syncHash(): void {
 function render(): void {
   syncHash();
   renderChrome();
+  renderSync();
   app.className = `app app-${view}`;
   app.replaceChildren(
     ...(view === 'rules'
@@ -492,10 +816,11 @@ function render(): void {
 }
 
 async function load(): Promise<void> {
-  [rules, settings, activity] = await Promise.all([
+  [rules, settings, activity, fileSync] = await Promise.all([
     loadRules(store),
     loadSettings(store),
     loadActivity(store),
+    loadFileSyncState(store),
   ]);
 
   // A saved draft follows changes made elsewhere, such as the popup's toggle.
@@ -541,15 +866,29 @@ function openFromHash(): void {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   const relevant =
-    RULES_KEY in changes || SETTINGS_KEY in changes || ACTIVITY_KEY in changes;
+    RULES_KEY in changes ||
+    SETTINGS_KEY in changes ||
+    ACTIVITY_KEY in changes ||
+    FILE_SYNC_KEY in changes;
 
   if (area === 'local' && relevant) {
     void load().then(() => {
       // Rebuilding the form mid-edit would drop the caret, so wait for a save.
       if (!draft?.dirty || view !== 'rules') {
         render();
+      } else {
+        renderSync();
       }
     });
+  }
+});
+
+// Coming back to this page may mean coming from the other profile, which
+// shares the file.
+window.addEventListener('focus', syncNow);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncNow();
   }
 });
 
@@ -562,3 +901,4 @@ window.addEventListener('beforeunload', (event) => {
 
 await load();
 openFromHash();
+syncNow();

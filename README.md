@@ -115,8 +115,51 @@ When the conditions are checked.
   sign-in codes and tokens in a URL are never saved.
 - The switch in the popup and the options page turns all rules off at once.
 
-Rules can be exported to and imported from a JSON file on the options page.
 **Duplicate** copies the open rule; the copy starts switched off.
+
+### Rules file
+
+The **Rules file** section under the rule list holds everything that moves
+rules to or from a file: a file kept in sync (below), and, under "Or copy
+rules once, without syncing", **Import from file…** (adds the rules in a JSON
+file) and **Export** (saves all rules as a JSON file).
+
+### Sync rules to a file
+
+In the **Rules file** section, **New file…** asks for a folder, then for a
+file name, and writes this profile's rules there; **Existing file…** links a
+file you already have. From then on the rules and the file stay in sync both
+ways, so two Chrome profiles linked to the same file share their rules.
+
+While a file is linked, the section names it and says whether it is in sync.
+Next to that is the one button the state calls for: **Sync now** when all is
+well (rules sync on their own; this checks the file right away, reads
+**Syncing…** meanwhile, then says when it checked), or the fix when the sync
+is stuck. **Rename…** and **Stop syncing** are under **More**.
+
+- A new file's name that is already taken in the folder, such as by the file
+  another profile syncs with, offers to **sync with it** (as an existing file)
+  or to choose another name. It is never overwritten.
+- An existing file with no rules gets this profile's rules.
+- An existing file with rules asks whether to **merge** them with this
+  profile's rules or **replace** this profile's rules with them. When merging,
+  a rule that differs on the two sides is shown side by side, one at a time,
+  and you pick the version to keep.
+- Later, a rule changed both here and in the file since the last sync stops
+  the sync until you pick a version (**Resolve…**). Rules changed on one side
+  only, or different rules changed on each side, are combined without asking.
+- After a browser restart Chrome may ask again before the extension can use
+  the file (**Allow access**). Choose **Allow on every visit** in Chrome's
+  prompt and it stops asking. Changes made meanwhile wait in this profile.
+- A file that was moved or deleted is chosen again with **Choose file…**.
+- **Rename…** renames the linked file. For a file linked with **Existing
+  file…**, Chrome's save window opens in the file's folder, since Chrome will
+  not rename it in place without access to the folder. Other profiles synced
+  with it lose track of it and ask you to choose it again.
+- **Stop syncing** leaves the file as it is. A file the extension cannot read
+  is never written to.
+
+The master switch and the activity log are not synced.
 
 The options page keeps the open rule in its address (`#rule=<id>`, or
 `#activity` for the log), so a reload or a bookmark returns to the same place.
@@ -127,8 +170,9 @@ The options page keeps the open rule in its address (`#rule=<id>`, or
   extensions run on `chrome://` pages or the Chrome Web Store.
 - A content script is injected into every page (`<all_urls>`) so that any URL
   pattern can work. It watches the DOM only on pages that an enabled _On rule match_ rule targets.
-- Rules and the activity log stay in `chrome.storage.local` on this machine.
-  The extension makes no network requests.
+- Rules and the activity log stay in `chrome.storage.local` on this machine,
+  and in the sync file if you link one. The extension makes no network
+  requests.
 
 ## Development
 
@@ -164,7 +208,7 @@ options page and the popup.
 ```text
 src/
   manifest.json        Manifest; version and description come from package.json
-  shared/              Rule model, URL patterns, storage, messages
+  shared/              Rule model, URL patterns, storage, messages, file sync
   content/             Content script: conditions, page actions, rule engine
   background/          Service worker: tab actions, loop guard, activity log
   ui/                  Popup and options page

@@ -214,11 +214,218 @@
   -webkit-line-clamp: 2;
 }
 
-.sidebar-foot {
+/* Rules file: the synced file, and one-time copies */
+
+.sync-panel {
   display: flex;
-  gap: 4px;
-  padding: 8px 12px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 8px 16px;
   border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.sync-panel-title {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sync-panel-file {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sync-panel-file .muted {
+  flex: none;
+  white-space: nowrap;
+}
+
+.sync-panel-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.sync-panel.is-ok .sync-panel-dot {
+  background: var(--success);
+}
+
+.sync-panel-status {
+  color: var(--text-muted);
+}
+
+.sync-panel:not(.is-ok) .sync-panel-status {
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.sync-panel-hint {
+  margin-top: 4px;
+  color: var(--text);
+}
+
+.sync-panel-actions,
+.sync-panel-copy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sync-panel-more {
+  anchor-name: --sync-panel-more;
+}
+
+.sync-panel-more::after {
+  font-size: 13px;
+  line-height: 1;
+  content: '▾';
+}
+
+.sync-panel-actions .button[aria-disabled='true'] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.sync-panel-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px -12px 0 -16px;
+  padding: 8px 12px 0 16px;
+  border-top: 1px solid var(--border);
+}
+
+.menu {
+  flex-direction: column;
+  min-width: 170px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+.menu:popover-open {
+  display: flex;
+}
+
+.menu-item {
+  justify-content: flex-start;
+  color: var(--text);
+}
+
+/* Chrome before 129 cannot place the menu by its button. It opens in the
+   middle of the window there, as a popover does when left alone. */
+@supports (position-area: top) {
+  .menu {
+    position-anchor: --sync-panel-more;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline;
+    margin: 4px 0;
+  }
+}
+
+.dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.dialog-wide {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.dialog-title {
+  margin: 0;
+  padding: 16px 16px 0;
+  font-size: 15px;
+}
+
+.dialog-body {
+  padding: 4px 16px 8px;
+}
+
+.dialog-list {
+  padding-left: 18px;
+}
+
+.dialog-list li + li {
+  margin-top: 6px;
+}
+
+.dialog-field .input {
+  width: 100%;
+}
+
+.dialog-hint,
+.dialog-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.dialog-error {
+  color: var(--danger);
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.conflict-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.conflict-table th,
+.conflict-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-line;
+}
+
+.conflict-table thead th:first-child,
+.conflict-table tbody th {
+  width: 96px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.conflict-table tr.is-different td {
+  background: var(--warning-soft);
+}
+
+.conflict-table tfoot td {
+  border-bottom: 0;
+}
+
+.dialog-json pre {
+  max-height: 200px;
+  margin: 6px 0 0;
+  overflow: auto;
+  font-size: 11.5px;
+  white-space: pre;
 }
 
 /* Content */

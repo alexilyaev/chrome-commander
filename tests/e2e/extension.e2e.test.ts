@@ -1265,3 +1265,424 @@ describe('extension pages', () => {
     await browser.closeTab(site);
   });
 });
+
+describe('file sync', () => {
+  // The pickers are native dialogs, out of reach here. A file in the origin
+  // private file system goes into the same IndexedDB slot a picked file does,
+  // and needs no permission.
+  const FILE_NAME = 'synced-rules.json';
+  const OPFS_FILE = `navigator.storage.getDirectory().then((dir) => dir.getFileHandle(${JSON.stringify(FILE_NAME)}, { create: true }))`;
+
+  async function writeFile(rules: Rule[]): Promise<void> {
+    await browser.evaluate(
+      control,
+      `(async () => {
+        const writable = await (await ${OPFS_FILE}).createWritable();
+        await writable.write(${JSON.stringify(JSON.stringify({ version: 1, rules }))});
+        await writable.close();
+      })()`,
+    );
+  }
+
+  async function fileRuleNames(name = FILE_NAME): Promise<string[]> {
+    const text = await browser.evaluate(
+      control,
+      `navigator.storage.getDirectory()
+        .then((dir) => dir.getFileHandle(${JSON.stringify(name)}))
+        .then((handle) => handle.getFile())
+        .then((file) => file.text())
+        .catch(() => '')`,
+    );
+
+    return typeof text === 'string' && text.trim() !== ''
+      ? parse(
+          object({ rules: array(object({ name: string() })) }),
+          JSON.parse(text),
+        ).rules.map((rule) => rule.name)
+      : [];
+  }
+
+  async function storedRuleNames(): Promise<string[]> {
+    return parse(
+      array(string()),
+      await browser.evaluate(
+        control,
+        `chrome.storage.local.get('rules').then((stored) => stored.rules.map((rule) => rule.name))`,
+      ),
+    );
+  }
+
+  async function syncStatus(): Promise<unknown> {
+    return browser.evaluate(
+      control,
+      `chrome.storage.local.get('fileSync').then((stored) => stored.fileSync?.status)`,
+    );
+  }
+
+  /** Link the file holding `rules`, as if it had just been synced. */
+  async function link(rules: Rule[]): Promise<void> {
+    await seed(rules);
+    await writeFile(rules);
+    await browser.evaluate(
+      control,
+      `(async () => {
+        const handle = await ${OPFS_FILE};
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open('chrome-commander', 1);
+          request.onupgradeneeded = () => request.result.createObjectStore('file-sync');
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolve) => {
+          const transaction = db.transaction('file-sync', 'readwrite');
+          transaction.objectStore('file-sync').put(handle, 'file');
+          // Linked on its own, as with the open picker: no folder.
+          transaction.objectStore('file-sync').delete('folder');
+          transaction.oncomplete = resolve;
+        });
+        db.close();
+        await chrome.storage.local.set({
+          fileSyncBase: ${JSON.stringify(rules)},
+          fileSync: { linked: true, fileName: ${JSON.stringify(FILE_NAME)}, status: 'ok', detail: '', lastSyncAt: 0 },
+        });
+      })()`,
+    );
+  }
+
+  async function sees(check: () => Promise<boolean>): Promise<boolean> {
+    return waitFor(check, CLOSE_TIMEOUT_MS);
+  }
+
+  const first = makeRule({ id: 'sync-1', name: 'First', enabled: false });
+  const second = makeRule({ id: 'sync-2', name: 'Second', enabled: false });
+
+  test('a rule saved in this profile reaches the file', async () => {
+    await link([first]);
+    await browser.evaluate(
+      control,
+      `chrome.storage.local.set({ rules: ${JSON.stringify([first, second])} })`,
+    );
+
+    expect(
+      await sees(async () => (await fileRuleNames()).join() === 'First,Second'),
+    ).toBe(true);
+  });
+
+  test('a rule changed in the file reaches this profile', async () => {
+    await link([first]);
+    await writeFile([{ ...first, name: 'Changed elsewhere' }]);
+
+    // The service worker looks at the file as tabs change, at most every 5 s.
+    const site = await browser.open(`${base}/keep`);
+    const arrived = await waitFor(async () => {
+      await browser.evaluate(site, 'location.reload()').catch(() => undefined);
+
+      return (await storedRuleNames()).join() === 'Changed elsewhere';
+    }, 12_000);
+
+    await browser.closeTab(site);
+    expect(arrived).toBe(true);
+  });
+
+  test('a rule changed on both sides is settled in the options page', async () => {
+    await link([first]);
+    await writeFile([{ ...first, name: 'There' }]);
+    await browser.evaluate(
+      control,
+      `chrome.storage.local.set({ rules: ${JSON.stringify([{ ...first, name: 'Here' }])} })`,
+    );
+
+    expect(await sees(async () => (await syncStatus()) === 'conflict')).toBe(
+      true,
+    );
+
+    const resolveShown = await sees(async () =>
+      browser
+        .evaluate(
+          control,
+          `[...document.querySelectorAll('.sync-panel button')].some((button) => button.textContent === 'Resolve…')`,
+        )
+        .then((shown) => shown === true),
+    );
+
+    expect(resolveShown).toBe(true);
+
+    await browser.evaluate(
+      control,
+      `[...document.querySelectorAll('.sync-panel button')].find((button) => button.textContent === 'Resolve…').click()`,
+    );
+
+    const dialog = await sees(async () =>
+      browser
+        .evaluate(
+          control,
+          `document.querySelector('dialog[open] .conflict-table tr.is-different td')?.textContent`,
+        )
+        .then((text) => text === 'Here'),
+    );
+
+    expect(dialog).toBe(true);
+
+    await browser.evaluate(
+      control,
+      `[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent === 'Keep the file’s version').click()`,
+    );
+
+    expect(
+      await sees(
+        async () =>
+          (await storedRuleNames()).join() === 'There' &&
+          (await syncStatus()) === 'ok',
+      ),
+    ).toBe(true);
+    expect(await fileRuleNames()).toEqual(['There']);
+  });
+
+  /** Click a button by its label, in the sync panel or the open dialog. */
+  async function press(scope: string, label: string): Promise<boolean> {
+    return waitFor(
+      async () =>
+        (await browser.evaluate(
+          control,
+          `(() => {
+            const target = [...document.querySelectorAll(${JSON.stringify(`${scope} button`)})]
+              .find((button) => button.textContent === ${JSON.stringify(label)});
+            target?.click();
+            return target !== undefined;
+          })()`,
+        )) === true,
+      CLOSE_TIMEOUT_MS,
+    );
+  }
+
+  /** Open the sync panel's More menu, and click an item once it shows. */
+  async function pressInMenu(label: string): Promise<boolean> {
+    return waitFor(
+      async () =>
+        (await browser.evaluate(
+          control,
+          `(() => {
+            const menu = document.querySelector('.sync-panel .menu');
+            if (!menu) return false;
+            if (!menu.matches(':popover-open')) {
+              document.querySelector('.sync-panel-more').click();
+            }
+            const target = [...menu.querySelectorAll('button')]
+              .find((button) => button.textContent === ${JSON.stringify(label)});
+            if (!target?.checkVisibility()) return false;
+            target.click();
+            return true;
+          })()`,
+        )) === true,
+      CLOSE_TIMEOUT_MS,
+    );
+  }
+
+  async function typeName(name: string): Promise<boolean> {
+    return waitFor(
+      async () =>
+        (await browser.evaluate(
+          control,
+          `(() => {
+            const input = document.querySelector('dialog[open] input');
+            if (!input) return false;
+            input.value = ${JSON.stringify(name)};
+            return true;
+          })()`,
+        )) === true,
+      CLOSE_TIMEOUT_MS,
+    );
+  }
+
+  async function linkedName(): Promise<unknown> {
+    return browser.evaluate(
+      control,
+      `chrome.storage.local.get('fileSync').then((stored) => stored.fileSync?.linked ? stored.fileSync.fileName : null)`,
+    );
+  }
+
+  /** Unlinked, with the folder picker answering with the private file system. */
+  async function startUnlinked(rules: Rule[], files: string[]): Promise<void> {
+    await seed(rules);
+    await browser.evaluate(
+      control,
+      `(async () => {
+        // Under the sync's lock, so a sync of the last test's file cannot
+        // store its link again afterwards.
+        await navigator.locks.request('chrome-commander-file-sync', () =>
+          chrome.storage.local.remove(['fileSync', 'fileSyncBase']),
+        );
+        const dir = await navigator.storage.getDirectory();
+        for (const name of ${JSON.stringify(files)}) {
+          await dir.removeEntry(name).catch(() => undefined);
+        }
+        window.showDirectoryPicker = () => Promise.resolve(dir);
+      })()`,
+    );
+  }
+
+  test('a new file is created under the name typed after picking a folder', async () => {
+    await startUnlinked([first], ['profile-a.json']);
+
+    expect(await press('.sync-panel', 'New file…')).toBe(true);
+    expect(await typeName('profile-a')).toBe(true);
+    expect(await press('dialog[open]', 'Create and sync')).toBe(true);
+    expect(
+      await sees(async () => (await linkedName()) === 'profile-a.json'),
+    ).toBe(true);
+    expect(await fileRuleNames('profile-a.json')).toEqual(['First']);
+  });
+
+  test('a name another profile already uses is merged, not overwritten', async () => {
+    await startUnlinked([first], ['shared.json']);
+    await browser.evaluate(
+      control,
+      `(async () => {
+        const dir = await navigator.storage.getDirectory();
+        const writable = await (await dir.getFileHandle('shared.json', { create: true })).createWritable();
+        await writable.write(${JSON.stringify(JSON.stringify({ version: 1, rules: [second] }))});
+        await writable.close();
+      })()`,
+    );
+
+    expect(await press('.sync-panel', 'New file…')).toBe(true);
+    expect(await typeName('shared')).toBe(true);
+    expect(await press('dialog[open]', 'Create and sync')).toBe(true);
+    expect(await press('dialog[open]', 'Sync with it')).toBe(true);
+    expect(await press('dialog[open]', 'Merge')).toBe(true);
+    expect(await sees(async () => (await linkedName()) === 'shared.json')).toBe(
+      true,
+    );
+    expect(await storedRuleNames()).toEqual(['Second', 'First']);
+    expect(await fileRuleNames('shared.json')).toEqual(['Second', 'First']);
+  });
+
+  async function reachesFile(name: string): Promise<boolean> {
+    await browser.evaluate(
+      control,
+      `chrome.storage.local.set({ rules: ${JSON.stringify([first, second])} })`,
+    );
+
+    return sees(
+      async () => (await fileRuleNames(name)).join() === 'First,Second',
+    );
+  }
+
+  test('a file made in a picked folder is renamed in place', async () => {
+    await startUnlinked(
+      [first],
+      ['in-place.json', 'renamed.json', 'taken.json'],
+    );
+    await browser.evaluate(
+      control,
+      `navigator.storage.getDirectory().then((dir) => dir.getFileHandle('taken.json', { create: true }))`,
+    );
+
+    expect(await press('.sync-panel', 'New file…')).toBe(true);
+    expect(await typeName('in-place')).toBe(true);
+    expect(await press('dialog[open]', 'Create and sync')).toBe(true);
+    expect(
+      await sees(async () => (await linkedName()) === 'in-place.json'),
+    ).toBe(true);
+
+    expect(await pressInMenu('Rename…')).toBe(true);
+    expect(await typeName('taken')).toBe(true);
+    expect(await press('dialog[open]', 'Rename')).toBe(true);
+    expect(
+      await sees(async () =>
+        browser
+          .evaluate(
+            control,
+            `document.querySelector('dialog[open] .dialog-error')?.textContent ?? ''`,
+          )
+          .then(
+            (text) =>
+              typeof text === 'string' && text.includes('already has a file'),
+          ),
+      ),
+    ).toBe(true);
+
+    expect(await typeName('renamed')).toBe(true);
+    expect(await press('dialog[open]', 'Rename')).toBe(true);
+    expect(
+      await sees(async () => (await linkedName()) === 'renamed.json'),
+    ).toBe(true);
+    expect(await fileRuleNames('renamed.json')).toEqual(['First']);
+    expect(await fileRuleNames('in-place.json')).toEqual([]);
+    expect(await reachesFile('renamed.json')).toBe(true);
+  });
+
+  test('a file linked on its own is renamed through the save window', async () => {
+    await startUnlinked([], ['saved-as.json']);
+    await link([first]);
+    // Chrome's save window, answering with a new file next to the old one.
+    await browser.evaluate(
+      control,
+      `window.showSaveFilePicker = () =>
+        navigator.storage.getDirectory().then((dir) => dir.getFileHandle('saved-as.json', { create: true }))`,
+    );
+
+    expect(await pressInMenu('Rename…')).toBe(true);
+    expect(
+      await sees(async () => (await linkedName()) === 'saved-as.json'),
+    ).toBe(true);
+    expect(await fileRuleNames('saved-as.json')).toEqual(['First']);
+    expect(
+      await browser.evaluate(
+        control,
+        `navigator.storage.getDirectory().then((dir) => dir.getFileHandle(${JSON.stringify(FILE_NAME)})).then(() => 'kept', () => 'deleted')`,
+      ),
+    ).toBe('deleted');
+    expect(await reachesFile('saved-as.json')).toBe(true);
+  });
+
+  test('the options page shows the link, and stopping leaves the file alone', async () => {
+    await link([first, second]);
+
+    expect(
+      await sees(async () =>
+        browser
+          .evaluate(
+            control,
+            `document.querySelector('.sync-panel')?.textContent ?? ''`,
+          )
+          .then(
+            (text) =>
+              typeof text === 'string' &&
+              text.includes(`Synced with ${FILE_NAME}`),
+          ),
+      ),
+    ).toBe(true);
+
+    expect(await press('.sync-panel', 'Sync now')).toBe(true);
+    expect(
+      await sees(async () =>
+        browser
+          .evaluate(
+            control,
+            `document.querySelector('.sync-panel [role="status"]')?.textContent ?? ''`,
+          )
+          .then(
+            (text) =>
+              typeof text === 'string' &&
+              text.includes('Checked the file just now'),
+          ),
+      ),
+    ).toBe(true);
+
+    await browser.evaluate(control, `window.confirm = () => true`);
+    expect(await pressInMenu('Stop syncing')).toBe(true);
+
+    expect(
+      await sees(async () =>
+        browser
+          .evaluate(
+            control,
+            `chrome.storage.local.get('fileSync').then((stored) => stored.fileSync.linked)`,
+          )
+          .then((linked) => linked === false),
+      ),
+    ).toBe(true);
+    expect(await fileRuleNames()).toEqual(['First', 'Second']);
+  });
+});

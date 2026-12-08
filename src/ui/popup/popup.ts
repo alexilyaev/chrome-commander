@@ -6,10 +6,17 @@ import {
   loadActivity,
   loadRules,
   loadSettings,
-  saveRules,
+  RULES_KEY,
   saveSettings,
   type Settings,
+  updateRules,
 } from '../../shared/storage';
+import {
+  FILE_SYNC_KEY,
+  loadFileSyncState,
+  type FileSyncState,
+  UNLINKED_STATE,
+} from '../../shared/file-sync';
 import { matchesUrl } from '../../shared/url-pattern';
 import { button, byId, h, toggle } from '../dom';
 import { formatRelativeTime, OUTCOME_LABELS, shortUrl } from '../format';
@@ -23,6 +30,7 @@ const master = byId('master', HTMLElement);
 let rules: Rule[] = [];
 let settings: Settings = DEFAULT_SETTINGS;
 let activity: ActivityEntry[] = [];
+let fileSync: FileSyncState = UNLINKED_STATE;
 /** URL of the tab the popup was opened on; empty on pages Chrome keeps private. */
 let tabUrl = '';
 
@@ -44,8 +52,9 @@ async function openOptions(hash = ''): Promise<void> {
 }
 
 async function setRuleEnabled(id: string, enabled: boolean): Promise<void> {
-  rules = rules.map((rule) => (rule.id === id ? { ...rule, enabled } : rule));
-  await saveRules(store, rules);
+  rules = await updateRules(store, (stored) =>
+    stored.map((rule) => (rule.id === id ? { ...rule, enabled } : rule)),
+  );
   render();
 }
 
@@ -125,6 +134,20 @@ function activitySection(): HTMLElement {
   ]);
 }
 
+/** A sync that needs the user is only fixable from the options page. */
+function syncHint(): HTMLElement | null {
+  if (!fileSync.linked || fileSync.status === 'ok') {
+    return null;
+  }
+
+  return h('p', { class: 'popup-sync-hint' }, [
+    `Rules file ${fileSync.fileName} needs attention. `,
+    button('Open settings', () => void openOptions(), {
+      class: 'button button-quiet',
+    }),
+  ]);
+}
+
 function render(): void {
   master.replaceChildren(
     toggle(
@@ -139,6 +162,7 @@ function render(): void {
   );
   app.className = settings.enabled ? '' : 'is-off';
   app.replaceChildren(
+    ...[syncHint()].filter((child) => child !== null),
     pageSection(),
     activitySection(),
     h('footer', { class: 'popup-foot' }, [
@@ -157,10 +181,23 @@ function render(): void {
   );
 }
 
-[rules, settings, activity, tabUrl] = await Promise.all([
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && (RULES_KEY in changes || FILE_SYNC_KEY in changes)) {
+    void Promise.all([loadRules(store), loadFileSyncState(store)]).then(
+      ([storedRules, storedSync]) => {
+        rules = storedRules;
+        fileSync = storedSync;
+        render();
+      },
+    );
+  }
+});
+
+[rules, settings, activity, tabUrl, fileSync] = await Promise.all([
   loadRules(store),
   loadSettings(store),
   loadActivity(store),
   activeTabUrl(),
+  loadFileSyncState(store),
 ]);
 render();

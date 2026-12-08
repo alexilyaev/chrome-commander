@@ -82,6 +82,46 @@ tab action the page is gone. Calling `sendResponse` then is harmless.
 **`minimum_chrome_version` is 123** because the CSS uses `light-dark()` and
 `field-sizing: content`.
 
+**A service worker can use a file handle a page stored in IndexedDB.**
+`queryPermission`, `getFile` and `createWritable` all work there (checked in
+headless Chrome with an origin-private file, which is always granted).
+`FileSystemObserver` exists in pages but not in the service worker, so the
+worker checks the file on tab and window events instead.
+
+**A picked file's grant ends when the last extension page closes**, unless
+the user picks **Allow on every visit**. Checked on Chrome 158: with "Allow
+this time", closing and reopening the options page brought back
+`needs-permission` every time. Chrome offers the three-way prompt to a
+`chrome-extension://` origin too, when **Allow access** calls
+`requestPermission` on the stored handle; after "Allow on every visit" the
+prompt stopped coming back, even across an extension reload. That choice
+writes the origin to the profile's `file_system_access_extended_permission`
+preference (`setting: 1`), which was empty before.
+
+**The pickers are out of reach of the live-Chrome tests.** They are native
+dialogs. The tests put an origin-private file's handle where a picked one
+would go, and replace `window.showDirectoryPicker` with one that answers with
+the origin-private folder, which needs no permission.
+
+**`move()` renames a picked file in place since Chrome 111, but not with
+access to the file alone.** Chrome's `GetRenamePermission` wants write access
+to the new path: a grant on the folder covers it, a grant on the file does
+not. `kFileSystemAccessRenameRequiresParentWritePermission` is on by
+default, with `kOnlyInHomedir` off, so a recent click no longer helps either.
+On Chrome 158, a file linked through the open picker failed with
+`NotAllowedError`. So a file made with **New file…** keeps its folder and is
+renamed in place, after a check that the new name is free (a folder grant
+also lets `move()` overwrite). A file linked on its own is "renamed" through
+the save window instead, opened in its folder (`startIn: handle`): the rules
+are written to the file picked there, and the old one goes with `remove()`,
+which needs write access to the file only. Picking the linked file itself in
+that window may empty it, so its text is put back. In the origin-private
+folder the tests use, every rename is allowed.
+
+**A test that unlinks the file must take the sync's lock.** The service worker
+may be syncing the last test's file; removing the keys outside the lock lets
+that sync store the link again.
+
 ## Reading an installed copy's storage
 
 Useful when a rule misbehaves on a real profile and the question is what is

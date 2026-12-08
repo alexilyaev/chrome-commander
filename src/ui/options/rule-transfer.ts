@@ -1,36 +1,23 @@
 import { createRuleId } from '../../shared/defaults';
-import {
-  type ParsedRules,
-  parseRules,
-  type Rule,
-} from '../../shared/rule-schema';
+import type { ParsedRules } from '../../shared/rule-schema';
+import { readRulesFile } from '../../shared/rules-file';
 
-const EXPORT_FORMAT_VERSION = 1;
-
-export function serializeRules(rules: Rule[]): string {
-  return `${JSON.stringify({ version: EXPORT_FORMAT_VERSION, rules }, null, 2)}\n`;
-}
+export { serializeRules } from '../../shared/rules-file';
 
 /**
  * Read an export file, or a bare array of rules. Imported rules get fresh
  * ids, so importing adds to the existing rules and never replaces one.
  */
 export function deserializeRules(text: string): ParsedRules {
-  let raw: unknown;
+  const file = readRulesFile(text);
 
-  try {
-    raw = JSON.parse(text);
-  } catch {
+  if (file.kind !== 'rules') {
     return { rules: [], rejected: 0 };
   }
 
-  const list =
-    typeof raw === 'object' && raw !== null && 'rules' in raw ? raw.rules : raw;
-  const parsed = parseRules(list);
-
   return {
-    rules: parsed.rules.map((rule) => ({ ...rule, id: createRuleId() })),
-    rejected: parsed.rejected,
+    rules: file.rules.map((rule) => ({ ...rule, id: createRuleId() })),
+    rejected: file.rejected,
   };
 }
 

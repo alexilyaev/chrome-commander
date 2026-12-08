@@ -101,6 +101,21 @@ export async function saveRules(
   await store.set({ [RULES_KEY]: rules });
 }
 
+/**
+ * Change the rules as they are stored now. A page's own copy can be behind:
+ * the file sync may have brought in rules since the page loaded them.
+ */
+export async function updateRules(
+  store: KeyValueStore,
+  change: (rules: Rule[]) => Rule[],
+): Promise<Rule[]> {
+  const next = change(await loadRules(store));
+
+  await saveRules(store, next);
+
+  return next;
+}
+
 export async function loadSettings(store: KeyValueStore): Promise<Settings> {
   const stored = await store.get([SETTINGS_KEY]);
   const parsed = safeParse(SETTINGS_SCHEMA, stored[SETTINGS_KEY]);
