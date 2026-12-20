@@ -16,11 +16,129 @@ import {
 import { formatRoute, parseRoute } from '../src/ui/options/route';
 import { dropIndex, moveCondition, moveItem } from '../src/ui/options/reorder';
 import { reloadIfRebuilt } from '../src/ui/options/reload-on-rebuild';
+import {
+  deleteLines,
+  toggleLineComments,
+} from '../src/ui/options/script-editor';
 import { validateRule } from '../src/ui/options/validate-rule';
 import { registerDom } from './lib/dom';
 import { makeRule } from './lib/fakes';
 
 registerDom();
+
+describe('script line comments', () => {
+  test('toggles an indented line and keeps the caret in the code', () => {
+    expect(toggleLineComments('a\n  run()\nb', 6, 6)).toEqual({
+      from: 2,
+      to: 9,
+      text: '  // run()',
+      selectionStart: 9,
+      selectionEnd: 9,
+    });
+    expect(toggleLineComments('a\n  // run()\nb', 9, 9)).toEqual({
+      from: 2,
+      to: 12,
+      text: '  run()',
+      selectionStart: 6,
+      selectionEnd: 6,
+    });
+  });
+
+  test('handles empty lines and comments without a space', () => {
+    expect(toggleLineComments('\nnext', 0, 0)).toMatchObject({
+      text: '// ',
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+    expect(toggleLineComments('//run()', 1, 1)).toMatchObject({
+      text: 'run()',
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+  });
+
+  test('aligns markers and preserves indentation inside a template literal', () => {
+    const source = [
+      'cc.addStyle(`',
+      '  #pane-side .cc-selected-chat {',
+      '    outline: 5px solid red !important;',
+      '    outline-offset: -5px;',
+      '  }',
+      '`);',
+    ].join('\n');
+    const edit = toggleLineComments(source, 0, source.length);
+
+    expect(edit.text).toBe(`// ${source.replaceAll('\n', '\n// ')}`);
+    expect(
+      toggleLineComments(edit.text, edit.selectionStart, edit.selectionEnd)
+        .text,
+    ).toBe(source);
+  });
+
+  test('uses the shortest nonblank indent even when the first line is deeper', () => {
+    const source = '    run();\n\n  }';
+
+    expect(toggleLineComments(source, 4, source.length).text).toBe(
+      '  //   run();\n\n  // }',
+    );
+  });
+
+  test('round trips a mixed selection, skipping blanks and the next line at column one', () => {
+    const lines = 'one\n\n\t// two\n';
+    const commented = '// one\n\n// \t// two\n';
+
+    expect(toggleLineComments(`${lines}three`, 0, lines.length)).toMatchObject({
+      text: commented.slice(0, -1),
+      selectionStart: 0,
+      selectionEnd: commented.length,
+    });
+    expect(
+      toggleLineComments(`${commented}three`, 0, commented.length),
+    ).toMatchObject({
+      text: lines.slice(0, -1),
+      selectionStart: 0,
+      selectionEnd: lines.length,
+    });
+  });
+});
+
+describe('script line deletion', () => {
+  test('deletes the current line and clamps the caret to the next line', () => {
+    expect(deleteLines('a\nlong\nb\nc', 5, 5)).toEqual({
+      from: 2,
+      to: 7,
+      text: '',
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+  });
+
+  test('deletes partially selected lines and stops at column one', () => {
+    expect(deleteLines('one\ntwo\nthree', 2, 8)).toEqual({
+      from: 0,
+      to: 8,
+      text: '',
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+  });
+
+  test('removes the preceding newline at EOF, including an empty final line', () => {
+    expect(deleteLines('a\nb\nc', 2, 5)).toEqual({
+      from: 1,
+      to: 5,
+      text: '',
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    expect(deleteLines('a\n', 2, 2)).toMatchObject({ from: 1, to: 2 });
+    expect(deleteLines('one', 0, 3)).toMatchObject({
+      from: 0,
+      to: 3,
+      selectionStart: 0,
+    });
+  });
+});
 
 describe('validateRule', () => {
   test('accepts a complete rule', () => {
@@ -167,6 +285,8 @@ describe('options page route', () => {
     for (const route of [
       { kind: 'rules' },
       { kind: 'activity' },
+      { kind: 'scripts' },
+      { kind: 'scripts', fileName: 'Test #1 & 50% + ש.ts' },
       { kind: 'rule', id: 'c46ed2d5-6d28-4abd-be0b-a3b5b8e27966' },
       { kind: 'rule', id: 'odd id/#=&' },
       { kind: 'new', urlPattern: 'https://example.com/*' },
@@ -176,6 +296,11 @@ describe('options page route', () => {
 
     expect(formatRoute({ kind: 'rules' })).toBe('');
     expect(formatRoute({ kind: 'rule', id: 'abc' })).toBe('#rule=abc');
+    expect(formatRoute({ kind: 'scripts', fileName: 'one #.ts' })).toBe(
+      '#script=one%20%23.ts',
+    );
+    expect(formatRoute(parseRoute('#script=one.js'))).toBe('#script=one.ts');
+    expect(parseRoute('#script=%E0%A4%A')).toEqual({ kind: 'scripts' });
   });
 
   test('a hash that names nothing opens the rules list', () => {

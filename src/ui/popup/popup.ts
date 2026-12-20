@@ -1,6 +1,13 @@
+import { safeParse } from 'valibot';
 import { describeRule, ruleTitle } from '../../shared/describe';
+import {
+  PAGE_SCRIPTS,
+  PAGE_SCRIPTS_PORT,
+  type PageScript,
+} from '../../shared/page-scripts';
 import type { Rule } from '../../shared/rule-schema';
 import {
+  ACTIVITY_KEY,
   type ActivityEntry,
   DEFAULT_SETTINGS,
   loadActivity,
@@ -20,12 +27,25 @@ import {
 import { matchesUrl } from '../../shared/url-pattern';
 import { button, byId, h, toggle } from '../dom';
 import { formatRelativeTime, OUTCOME_LABELS, shortUrl } from '../format';
+import { formatRoute } from '../options/route';
 
 const RECENT_ACTIVITY_COUNT = 5;
+const SCRIPT_BADGES: Record<PageScript['phase'], [string, string]> = {
+  started: ['unfinished', 'Running'],
+  finished: ['fired', 'Ran'],
+  failed: ['failed', 'Failed'],
+};
 
 const store = chrome.storage.local;
 const app = byId('app', HTMLElement);
 const master = byId('master', HTMLElement);
+const scripts = h('section', {
+  class: 'popup-section popup-scripts',
+  attrs: { 'aria-live': 'polite' },
+});
+const recentActivity = h('section', { class: 'popup-section' });
+
+scripts.hidden = true;
 
 let rules: Rule[] = [];
 let settings: Settings = DEFAULT_SETTINGS;
@@ -34,14 +54,57 @@ let fileSync: FileSyncState = UNLINKED_STATE;
 /** URL of the tab the popup was opened on; empty on pages Chrome keeps private. */
 let tabUrl = '';
 
-async function activeTabUrl(): Promise<string> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-  return tab?.url ?? '';
-}
-
 function isWebPage(url: string): boolean {
   return /^https?:\/\//i.test(url);
+}
+
+function scriptItem(script: PageScript, now: number): HTMLElement {
+  const { phase, name, fileName, at } = script;
+  const [outcome, label] = SCRIPT_BADGES[phase];
+
+  return h('li', { class: 'popup-entry' }, [
+    h('span', { class: `badge badge-${outcome}`, text: label }),
+    button(
+      name,
+      () => void openOptions(formatRoute({ kind: 'scripts', fileName })),
+      {
+        class: 'popup-script-name truncate',
+        title: `Open ${fileName}`,
+      },
+    ),
+    h('span', { class: 'muted', text: formatRelativeTime(at, now) }),
+  ]);
+}
+
+function watchPageScripts(tabId: number): void {
+  const port = chrome.tabs.connect(tabId, {
+    frameId: 0,
+    name: PAGE_SCRIPTS_PORT,
+  });
+
+  port.onMessage.addListener((message: unknown) => {
+    const parsed = safeParse(PAGE_SCRIPTS, message);
+
+    if (!parsed.success) {
+      return;
+    }
+    const now = Date.now();
+
+    scripts.hidden = parsed.output.length === 0;
+    scripts.replaceChildren(
+      h('h2', { text: 'Scripts on this page' }),
+      h(
+        'ul',
+        { class: 'popup-list' },
+        parsed.output.map((script) => scriptItem(script, now)),
+      ),
+    );
+  });
+  port.onDisconnect.addListener(() => {
+    // Restricted pages and tabs opened before an extension reload have no listener.
+    void chrome.runtime.lastError;
+    scripts.hidden = true;
+  });
 }
 
 async function openOptions(hash = ''): Promise<void> {
@@ -118,20 +181,20 @@ function activityItem(entry: ActivityEntry, now: number): HTMLElement {
   ]);
 }
 
-function activitySection(): HTMLElement {
+function renderActivity(): void {
   const recent = activity.slice(0, RECENT_ACTIVITY_COUNT);
   const now = Date.now();
 
-  return h('section', { class: 'popup-section' }, [
+  recentActivity.replaceChildren(
     h('h2', { text: 'Recent activity' }),
     recent.length === 0
-      ? h('p', { class: 'popup-empty', text: 'No rule has run yet.' })
+      ? h('p', { class: 'popup-empty', text: 'No recent activity.' })
       : h(
           'ul',
           { class: 'popup-list' },
           recent.map((entry) => activityItem(entry, now)),
         ),
-  ]);
+  );
 }
 
 /** A sync that needs the user is only fixable from the options page. */
@@ -157,14 +220,15 @@ function render(): void {
         void saveSettings(store, settings);
         render();
       },
-      'Turn all rules on or off',
+      'Turn all rules and scripts on or off',
     ),
   );
   app.className = settings.enabled ? '' : 'is-off';
   app.replaceChildren(
     ...[syncHint()].filter((child) => child !== null),
+    scripts,
     pageSection(),
-    activitySection(),
+    recentActivity,
     h('footer', { class: 'popup-foot' }, [
       isWebPage(tabUrl)
         ? button(
@@ -182,6 +246,13 @@ function render(): void {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && ACTIVITY_KEY in changes) {
+    void loadActivity(store).then((entries) => {
+      activity = entries;
+      renderActivity();
+    });
+  }
+
   if (area === 'local' && (RULES_KEY in changes || FILE_SYNC_KEY in changes)) {
     void Promise.all([loadRules(store), loadFileSyncState(store)]).then(
       ([storedRules, storedSync]) => {
@@ -193,11 +264,21 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-[rules, settings, activity, tabUrl, fileSync] = await Promise.all([
+let tab: chrome.tabs.Tab | undefined;
+
+[rules, settings, activity, fileSync, [tab]] = await Promise.all([
   loadRules(store),
   loadSettings(store),
   loadActivity(store),
-  activeTabUrl(),
   loadFileSyncState(store),
+  chrome.tabs.query({ active: true, currentWindow: true }),
 ]);
+
+tabUrl = tab?.url ?? '';
+
+if (tab?.id !== undefined && isWebPage(tabUrl)) {
+  watchPageScripts(tab.id);
+}
+
+renderActivity();
 render();

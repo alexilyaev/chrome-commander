@@ -11,7 +11,7 @@ user; [`decisions.md`](./decisions.md) covers why it is built this way.
 | Content script | `src/content/content-script.ts`    | Every http(s) page, top frame | Decides when a rule matches, and performs the actions on the page  |
 | Service worker | `src/background/service-worker.ts` | The extension's background    | Tab actions, the loop guard, and every write to the activity log   |
 | Options page   | `src/ui/options/options.ts`        | A tab                         | Rule list and editor, activity log, import and export              |
-| Popup          | `src/ui/popup/popup.ts`            | The toolbar popup             | Master switch, the rules for the current tab, recent activity      |
+| Popup          | `src/ui/popup/popup.ts`            | The toolbar popup             | Master switch, current rules and script runs, recent activity      |
 | Shared         | `src/shared/`                      | All of the above              | Rule model, URL patterns, storage, messages, one-line descriptions |
 
 The entry points only wire `chrome.*`, timers and the DOM into plain functions.
@@ -22,16 +22,16 @@ without a browser.
 
 ## Storage
 
-Everything is in `chrome.storage.local`, under three keys
-(`src/shared/storage.ts`).
+Persistent settings and activity live in `chrome.storage.local`.
 
-| Key            | Holds                                                      | Written by                    |
-| -------------- | ---------------------------------------------------------- | ----------------------------- |
-| `rules`        | The array of rules                                         | Options page, popup (toggles) |
-| `settings`     | `{ enabled }`, the master switch                           | Options page, popup           |
-| `activity`     | Up to 200 run entries, newest first                        | The service worker only       |
-| `fileSync`     | The linked sync file's name and status                     | File sync (worker, options)   |
-| `fileSyncBase` | The rules as this profile and the file last agreed on them | File sync                     |
+| Key            | Holds                                                      | Written by                     |
+| -------------- | ---------------------------------------------------------- | ------------------------------ |
+| `rules`        | The array of rules                                         | Options page, popup (toggles)  |
+| `settings`     | `{ enabled }`, the master switch                           | Options page, popup            |
+| `activity`     | Up to 200 run entries, newest first                        | The service worker only        |
+| `fileSync`     | The linked sync file's name and status                     | File sync (worker, options)    |
+| `fileSyncBase` | The rules as this profile and the file last agreed on them | File sync                      |
+| `scripts`      | Folder status, source, metadata and approval per revision  | Scripts sync (worker, options) |
 
 The loop guard keeps its counters in `chrome.storage.session`, so they survive
 the service worker being stopped but not a browser restart.
@@ -39,6 +39,92 @@ the service worker being stopped but not a browser restart.
 Every read goes through a valibot schema. A rule that fails to parse is dropped
 and the rest are kept (`parseRules`); settings and activity fall back to their
 defaults.
+
+## User scripts
+
+The first visit to Scripts prompts for a folder if none is linked. A flag
+in local storage remembers dismissal per profile. The Scripts tab shows
+the folder in a searchable sidebar. Each filename
+links to `#script=<encoded filename>`. The view keeps the requested name
+until it loads the library. Bare `#scripts` and missing files fall back to
+the first file in folder order. A removed file with edits stays available
+until its draft is discarded. Folder checks update the list and the selected
+file's status without replacing a dirty editor. The Scripts **Sync now**
+button shares the Rules button’s 400 ms minimum for **Syncing…** feedback.
+The timer does not delay folder sync.
+
+New scripts start as drafts in the options tab. The title supplies
+`metadata.name`. A lowercase, hyphenated slug supplies the filename, with a
+numeric suffix to avoid collisions with files and drafts. The sidebar keeps
+drafts selectable across syncs. Save checks the folder under the scripts lock.
+If the name is already taken in a newly linked folder or after an external
+change, the editor retries with an available filename and updates the hash.
+Discard removes a new draft from the tab.
+
+The selected editor pairs a native textarea with a highlighted copy of its text.
+The two scroll together. An IntersectionObserver
+starts `script-highlight-worker.js` when a preview first becomes visible.
+The worker returns token offsets and color names. The options page reuses
+the text node and static ranges for each filename across redraws.
+It removes hidden ranges from the CSS highlight registry and drops cached
+previews when switching files, except for unsaved drafts. Typing shifts the existing
+colors with the text immediately. After 100 ms of inactivity the worker
+parses the new source and the editor replaces the colors in one pass.
+A revision number keeps earlier replies from coloring newer text.
+
+The Scripts tab (`#scripts`) stores its directory handle in IndexedDB
+under a separate key from the rules file and its parent. The worker checks the
+folder on the same events as the rules file and when the master switch changes.
+The options page checks when the tab opens or regains focus and on request.
+`syncScripts` holds a Web Lock across writes, scans and registration changes.
+Opening Scripts, linking, saving or manually syncing creates missing
+`tsconfig.json` and `chrome-commander.d.ts` files after the starter check.
+Setup failures show a warning independently of script registration.
+Background scans stay read-only and consider top-level `.ts` scripts,
+excluding declarations.
+Save validates the draft, requests write access, compares the revision on
+disk with the one opened and rechecks the source before closing the writable
+stream. Save approves the validated source under a new revision id. The
+scan keeps that approval only if the file still matches the saved text.
+Dirty editors survive background checks and failed saves.
+Delete takes a revision id, resolves it against the stored library under
+the same lock and rechecks the file contents before removing the entry.
+The scan and registration update then run as usual. After deletion the editor
+selects the next file, the previous file at the end of the list, or the
+unsaved example when the folder is empty.
+An exact filename and source match keeps the revision id and approval.
+When migrating from `.js` to `.ts`, the same stem also keeps approval if
+the source matches and Sucrase emits it unchanged. Old script links resolve
+to the corresponding `.ts` filename.
+An enable request names the id the user saw. The scan runs first, so a stale
+button cannot enable replacement code. **Enable all** snapshots the eligible
+revision ids before the scan, excluding drafts and errors. **Disable all**
+clears approvals across the scanned library while preserving error messages.
+Each action uses one lock, scan and registration update, regardless of the
+sidebar filter.
+
+`script-source.ts` transpiles TypeScript with Sucrase and reads literal
+metadata from Acorn's syntax tree. It validates the fields with Valibot,
+removes the export keyword and wraps the body in an async function with
+DOM helpers. Neither the service worker nor the options page executes the
+source. Chrome registers enabled revisions for future matching documents.
+Sync removes stale registrations and pauses injection when folder access
+lapses or automation is off.
+
+The wrapper sends a start and an outcome to `runtime.onUserScriptMessage`.
+The worker combines the revision and Chrome document ids into a run id.
+It records the sender's trimmed URL and fixed step text. Exceptions stay
+in the page console. The loop guard checks each start and disables the
+script for future documents if the tab exceeds the limit. The current
+injection has already begun when the worker receives the message.
+
+The worker also forwards each phase to the content script with
+`tabs.sendMessage`, targeting the sender's tab and document id. A verified
+start supplies the script name, filename, revision id and start time.
+The content script ignores outcomes for unknown revisions. It keeps the
+current document's runs in memory and sends a snapshot and live updates
+over a `page-scripts` port when the popup connects to the active top frame.
+The popup links each result to its editor by filename.
 
 ## The rule model
 
@@ -247,16 +333,16 @@ and a `render()` that rebuilds the page from it. No framework.
   (`sameValue`), not when a field was touched, so undoing an edit by hand
   makes it clean again. Save is disabled for a clean draft of a saved rule.
   The switches in the rule list save at once and are not draft edits.
-- The URL hash mirrors what is shown (`src/ui/options/route.ts`):
-  `#rule=<id>`, `#activity`, or nothing. `#new=<pattern>` is how the popup asks
-  for a new rule. The hash is set with `history.replaceState`, so it does not
-  add history entries.
+- The URL hash mirrors what is shown (`src/ui/options/route.ts`).
+  Rules use `#rule=<id>`, `#new=<pattern>` or an empty hash, and Activity uses
+  `#activity`. Script links and transitions to and from Scripts add history
+  entries. Automatic selections and rule edits use `history.replaceState`.
 - `validateRule` produces the messages shown above the form; the schema is the
   last line of defence behind it.
 
 ## Build
 
-`scripts/build.ts` uses `Bun.build`: the service worker and the two pages are
+`scripts/build.ts` uses `Bun.build`: the two workers and the two pages are
 ES modules, the content script is an IIFE because Chrome runs content scripts
 as classic scripts. Static files are copied, and the manifest's version and
 description come from `package.json`. `src/` is type-checked a second time

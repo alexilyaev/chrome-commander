@@ -79,8 +79,33 @@ concurrent runs from overwriting each other.
 
 ## Options page
 
-**The hash uses `replaceState`.** Clicking through rules should not fill the
+**Highlight visible scripts in a shared worker.** Lezer handles JavaScript and
+TypeScript in one grammar without WebAssembly or a change to the extension's
+security policy. CSS custom highlights color ranges in the original text.
+The browser can switch palettes without parsing again, and code that looks
+like HTML stays text. Very large or dense files stay readable as plain text
+to bound parsing and painting costs.
+
+**Rule selection uses `replaceState`.** Clicking through rules should not fill the
 Back button's history. The cost is that Back does not step between rules.
+
+**Script links use filenames and browser history.** Filenames are unique
+within the linked folder and survive saves, while revision ids change.
+Native links support Back, Forward, copying a link and opening another tab.
+The initial selection and fallback after removal replace the current entry
+so Back never lands on the same fallback twice. The main pane mounts one
+editor. An unsaved draft retains its textarea to preserve native editing
+state, while its status and controls follow the latest folder scan.
+
+**Generate a filename once from the script title.** The title keeps its
+capitalization and punctuation in the editor. The filename uses lowercase
+words separated by hyphens and keeps non-Latin letters. Later edits to
+`metadata.name` leave the file and its bookmarks in place.
+
+**The current page owns its script results.** Two tabs or two loads of the
+same URL can run different scripts. The top frame's content script keeps the
+results for its document, so the popup can show them even after Activity is
+cleared or the worker goes idle. This needs no additional Chrome permissions.
 
 **A new, unsaved rule has no hash.** It has no stored id to return to, so a
 reload goes back to the list.
@@ -89,6 +114,13 @@ reload goes back to the list.
 full re-render are enough, and nothing ships that the pages do not use.
 
 ## Permissions
+
+**User scripts use Chrome's `userScripts` API.** Registering approved code with
+Chrome lets it run at document start, before a round trip to the service
+worker could finish. Chrome requires the permission and explicit host access
+for the HTTP and HTTPS sites the user may choose. The user-script world lets
+scripts touch the DOM without sharing page globals. Scripts have a separate
+activity channel with no tab commands.
 
 **`tabs` rather than `activeTab`.** Two things need the tab's URL: the popup,
 to list the rules for the current page, and the service worker, whose
@@ -110,6 +142,29 @@ is required.
 which is also what keeps stored data from older versions safe to read.
 
 ## File sync
+
+**User scripts live in a separate folder.** A profile can link an
+existing rules file without access to its siblings. A separate folder lets
+the user choose exactly which files Chrome Commander can read. Each source
+file contains its own metadata and stays editable in place. The folder's
+sync provider handles changes across machines. Saving in the editor approves
+that revision in the current profile so the next matching page load runs it.
+Files discovered or changed by a folder scan still require explicit approval
+so a change from another machine cannot silently run new code.
+
+**Use one script format.** Scripts use `.ts` even for plain JavaScript.
+The editor and compiler use the same language for every file. The generated
+TypeScript project uses DOM types, strict checks and no emit. Sucrase
+transforms files independently, so the project enables `isolatedModules`.
+Native class fields use `useDefineForClassFields`. Existing editor settings
+and helper declarations belong to the user and are left in place.
+
+**The YouTube example becomes a file when linking an empty folder.**
+This gives the script box a file to save to immediately. Later scans never
+recreate a deleted example. Linking an empty folder, saving and confirming
+a deletion are the only actions that change script source files. Delete removes the
+shared file, while Disable stays local to the profile. A file changed
+elsewhere keeps its version until the user reconciles it with their draft.
 
 **The File System Access API, not native messaging or `chrome.storage.sync`.**
 It needs no new permission and no helper program, and it reaches a file the

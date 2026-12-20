@@ -72,6 +72,28 @@ body {
   min-width: 0;
 }
 
+.popup-scripts .popup-list {
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.popup-script-name {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popup-script-name:hover,
+.popup-script-name:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .popup-empty {
   color: var(--text-muted);
 }

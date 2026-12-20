@@ -7,7 +7,7 @@ import {
   OUTCOME_LABELS,
 } from '../format';
 
-const COLUMNS = ['When', 'Result', 'Rule', 'Page', 'Detail'];
+const COLUMNS = ['When', 'Result', 'Rule or script', 'Page', 'Detail'];
 const STEP_MARKS: Record<RunStep['status'], string> = {
   ok: '✓',
   failed: '✕',
@@ -144,7 +144,7 @@ export function renderActivity(
 ): HTMLElement {
   if (entries.length === 0) {
     return h('div', { class: 'panel empty' }, [
-      'Nothing yet. Every time a rule runs, it is recorded here.',
+      'Nothing yet. Rule and script runs appear here.',
     ]);
   }
 

@@ -26,6 +26,10 @@
     "check": "bun run typecheck && bun run lint && bun run test"
   },
   "dependencies": {
+    "@lezer/highlight": "1.2.5",
+    "@lezer/javascript": "1.5.8",
+    "acorn": "8.19.0",
+    "sucrase": "3.35.1",
     "valibot": "1.4.2"
   },
   "devDependencies": {

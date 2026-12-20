@@ -2,6 +2,9 @@ import type { FileSyncState } from '../../shared/file-sync';
 import { button, type Child, h } from '../dom';
 import { formatRelativeTime } from '../format';
 
+/** Keep manual sync feedback visible even when the file or folder is unchanged. */
+export const MIN_SYNCING_MS = 400;
+
 export interface SyncPanelHandlers {
   onNewFile: () => void;
   onExistingFile: () => void;

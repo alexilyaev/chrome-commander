@@ -21,6 +21,120 @@ Then load it into Chrome:
 
 Tabs that were already open need a reload before rules apply to them.
 
+## User scripts
+
+Open **Scripts** in the options page. Each script lives in a separate
+`.ts` file. You can write plain JavaScript or add TypeScript annotations.
+
+```ts
+export const metadata = {
+  name: 'YouTube distractions',
+  description: 'Hide the sidebar',
+  matches: ['https://www.youtube.com/watch*'],
+  runAt: 'document-start',
+};
+
+cc.addStyle('#secondary #related { display: none !important; }');
+```
+
+1. In `chrome://extensions`, open Chrome Commander’s **Details** and turn on
+   **Allow User Scripts**. Chrome versions before 138 use **Developer mode**.
+   Refresh the options page after changing this setting.
+2. On your first visit to **Scripts**, choose a dedicated folder. If you
+   cancel, use **Link folder…** later. An empty folder gets `YouTube.ts`
+   from the example above. The extension reads top-level `.ts` files
+   (up to 2 MiB total) and skips declarations, subfolders and `.js` files.
+3. Select a script in the sidebar to review or edit it. **Save** (⌘S or Ctrl+S)
+   writes to the linked file and enables that version in this profile, even
+   if the script was off. Allow write access if Chrome asks. **Discard**
+   reloads the latest version from disk. Invalid code or a conflicting edit
+   leaves the file untouched and keeps your draft in the editor.
+4. Reload a matching page. For a file you imported without editing, choose
+   **Enable** first. Scripts can read and change the page, including form
+   fields, and make network requests. Save or enable code you trust.
+
+Choose **+ New script** and enter a title. The dialog previews the generated
+filename. For example, `USD/ILS` becomes `usd-ils.ts`. If the filename is
+taken, Chrome Commander adds a number such as `usd-ils-2.ts`. The title
+stays intact in `metadata.name`.
+
+Choose **Create draft**, replace the selected example URL in `matches`, then
+write your code below the metadata. **Save** creates the file and enables it.
+If no folder is linked, choose one when you save. **Discard** removes an
+unsaved draft without creating a file.
+
+The Scripts tab opens the first file by default. Filter the list by name,
+filename or URL. Use the arrow keys and Enter to open a result. The address
+bar links to the selected file, so you can bookmark it and navigate with
+Back and Forward. Switching files keeps unsaved edits in this tab. Save
+before closing or reloading the options page.
+
+**Enable all** and **Disable all** apply to the whole Scripts library in this
+profile, including filtered-out files. Enable all skips scripts with unsaved
+edits or errors and any files added or changed during the check. Disable all
+keeps your drafts and leaves Rules and the master switch alone. Reload matching
+tabs to apply the changes.
+
+**Delete** removes the selected file from the linked folder after confirmation.
+The deletion also syncs to other devices sharing that folder. Choose **Disable**
+to keep the file and stop running it in this profile instead. Reload matching
+tabs to clear changes a script has already made.
+
+The editor highlights JavaScript and TypeScript in light and dark mode.
+Press **⌘/** or **Ctrl+/** to toggle `//` on the current line or selected lines.
+Comment markers align with the least-indented nonblank line in the selection.
+Press **⌘⇧K** or **Ctrl+Shift+K** to delete the current line or selected lines.
+Files over 131,072 UTF-16 code units or 8,000 highlighted ranges display as
+plain text. These display limits do not affect execution.
+
+**Sync.** Edit scripts here or in your own editor. Link the same folder in each profile,
+or use a shared folder such as iCloud Drive across machines. Each profile
+reads the source files on startup, on returning to the browser, on tab changes
+and on **Sync now**. Background checks never write files. The rules JSON
+stays separate. Changes from another editor or profile and renamed files
+need your approval via **Enable**. Deleting a file or disconnecting the folder removes its registration
+on the next sync. Reload already open pages to clear earlier effects.
+
+**Format.** Use a literal `export const metadata` object. Give it a `name` and
+one or more HTTP(S) [Chrome match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns)
+in `matches`. The optional fields are `description` and `runAt`
+(`document-start`, `document-end` by default, or `document-idle`). Scripts run
+once per matching top-level document, in an isolated JavaScript environment
+with access to the DOM. A single-page app changing its URL without a new
+document does not trigger another injection.
+
+**TypeScript.** Chrome Commander creates `tsconfig.json` for editor checks and
+`chrome-commander.d.ts` for completion of the `cc` helpers. Opening **Scripts**,
+linking a folder, saving or choosing **Sync now** restores missing setup files.
+Existing files are preserved.
+
+[Sucrase](https://github.com/alangpierce/sucrase#transforms) compiles each
+file locally without type checking or reading your editor configuration.
+Keep each script self-contained, with no static imports or extra exports.
+Local enums and top-level `await` work. For example, after the metadata
+you can write
+
+```ts
+const input: Element = await cc.waitForElement('#password');
+if (input instanceof HTMLInputElement) {
+  input.type = 'password';
+}
+```
+
+`cc.addStyle(css)` returns the style element and works before the head exists.
+`cc.waitForElement(selector, timeoutMs)` returns the first match or rejects
+after 30 seconds by default.
+
+**Scripts on this page** appears in the toolbar popup when a script has
+started in the current tab's document. It shows **Running**, **Ran** or
+**Failed**. Click a script name to open its editor. A full reload starts
+a fresh list. Changing the URL inside a single-page app keeps the same list.
+
+**Activity** records script starts, completions and failures. See the page
+console for exceptions. The master switch controls rules and scripts alike.
+After more than ten starts in one tab within a minute, Chrome Commander turns
+that script off in this profile to stop possible reload loops.
+
 ## Rules
 
 Open the extension's options page (**All rules** in the toolbar popup) to
@@ -170,9 +284,9 @@ The options page keeps the open rule in its address (`#rule=<id>`, or
   extensions run on `chrome://` pages or the Chrome Web Store.
 - A content script is injected into every page (`<all_urls>`) so that any URL
   pattern can work. It watches the DOM only on pages that an enabled _On rule match_ rule targets.
-- Rules and the activity log stay in `chrome.storage.local` on this machine,
-  and in the sync file if you link one. The extension makes no network
-  requests.
+- Chrome Commander keeps rules, script copies and activity in
+  `chrome.storage.local`. The linked rules file contains rules alone.
+  Chrome Commander makes no network requests of its own.
 
 ## Development
 

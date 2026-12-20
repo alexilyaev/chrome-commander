@@ -24,6 +24,7 @@ import {
   string,
 } from 'valibot';
 import type { Rule, RuleInput } from '../../src/shared/rule-schema';
+import { EMPTY_LIBRARY, readScript } from '../../src/shared/scripts';
 import {
   ACTIVITY_ENTRY_SCHEMA,
   type ActivityEntry,
@@ -1684,5 +1685,1033 @@ describe('file sync', () => {
       ),
     ).toBe(true);
     expect(await fileRuleNames()).toEqual(['First', 'Second']);
+  });
+});
+
+describe('user scripts', () => {
+  async function until(tab: string, expression: string): Promise<void> {
+    const ready = await waitFor(
+      async () =>
+        (await browser.evaluate(tab, expression).catch(() => false)) === true,
+      CLOSE_TIMEOUT_MS,
+    );
+
+    if (!ready) {
+      throw new Error(
+        `Waiting for ${expression}. Options show ${String(await browser.evaluate(control, 'document.body?.innerText'))}`,
+      );
+    }
+  }
+
+  test('navigates a large script library by filename and retains drafts across history', async () => {
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html`,
+    );
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const last = 'Z #50% & שלום.ts';
+    const hash = `#script=${encodeURIComponent(last)}`;
+    const scripts = Array.from({ length: 120 }, (_, i) =>
+      readScript(
+        i === 119 ? last : `file-${i}.ts`,
+        `export const metadata = {name:'Script ${i}',matches:['https://example.com/${i}/*']};`,
+      ),
+    );
+    const library = { ...EMPTY_LIBRARY, scripts };
+    const selected =
+      'document.querySelector(".script-link[aria-current=page] .script-file")?.textContent';
+    const input = 'document.querySelector(".script-code textarea")';
+
+    try {
+      await until(tab, '!!document.querySelector(".sidebar")');
+      await evaluate(
+        `chrome.storage.local.set({scripts:${JSON.stringify(library)}})`,
+      );
+      await evaluate('location.hash="scripts"');
+      await until(
+        tab,
+        `location.hash==="#script=file-0.ts" && ${selected}==="file-0.ts"`,
+      );
+      expect(
+        await evaluate(
+          'document.querySelectorAll(".script-code textarea").length',
+        ),
+      ).toBe(1);
+      expect(
+        await evaluate(
+          'document.querySelector(".script-sidebar").getBoundingClientRect().left',
+        ),
+      ).toBe(0);
+      await evaluate(`{
+        const search=document.querySelector('[aria-label="Filter scripts"]');
+        search.focus();
+        search.value="example.com/119/";
+        search.dispatchEvent(new Event('input'));
+      }`);
+      await until(
+        tab,
+        'document.querySelectorAll(".script-link:not([hidden])").length===1 && document.activeElement.type==="search"',
+      );
+      await evaluate(
+        'document.querySelector(".script-link:not([hidden])").click()',
+      );
+      await until(
+        tab,
+        `location.hash===${JSON.stringify(hash)} && ${selected}===${JSON.stringify(last)}`,
+      );
+      await evaluate('location.reload()').catch(() => undefined);
+      await until(
+        tab,
+        `${selected}===${JSON.stringify(last)} && ${input}?.value.includes("Script 119") && document.querySelector(".script-list").scrollTop>0`,
+      );
+      await evaluate(`{
+        const input=${input};
+        input.value+="\\n".repeat(80)+" // draft";
+        input.dispatchEvent(new Event("input"));
+        input.setSelectionRange(2, 9);
+        input.scrollTop=125;
+        history.back();
+      }`);
+      await until(
+        tab,
+        `${selected}==="file-0.ts" && ${input}?.value.includes("Script 0")`,
+      );
+      expect(
+        await evaluate(
+          'document.querySelectorAll(".script-link.is-dirty").length',
+        ),
+      ).toBe(1);
+      await evaluate('history.forward()');
+      await until(
+        tab,
+        `${selected}===${JSON.stringify(last)} && ${input}?.value.endsWith("// draft")`,
+      );
+      await until(
+        tab,
+        `${input}.selectionStart===2 && ${input}.selectionEnd===9 && ${input}.scrollTop===125 && document.querySelector('.script-code pre').scrollTop===125`,
+      );
+      await evaluate(
+        'chrome.storage.local.get("scripts").then(({scripts})=>{ scripts.scripts.pop(); return chrome.storage.local.set({scripts}) })',
+      );
+      await until(
+        tab,
+        `document.body.innerText.includes('folder changed') && ${input}.value.endsWith('// draft')`,
+      );
+      await evaluate('document.querySelector(".script-editor button").click()');
+      await until(
+        tab,
+        '!document.querySelector(".script-link.is-dirty") && location.hash==="#script=file-0.ts"',
+      );
+      await evaluate('location.hash="script=gone.ts"');
+      await until(
+        tab,
+        `location.hash==="#script=file-0.ts" && ${selected}==="file-0.ts"`,
+      );
+    } finally {
+      await evaluate('chrome.storage.local.remove("scripts")');
+      await browser.closeTab(tab);
+    }
+  });
+
+  test('highlights the selected script and keeps the exact source in both themes', async () => {
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html`,
+    );
+    const source = 'const link: Element = await cc.waitForElement("<a>");';
+    const script = readScript('watch.ts', source);
+    const library = { ...EMPTY_LIBRARY, scripts: [script] };
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const keywords = 'CSS.highlights.get("script-keyword")?.size';
+    const color =
+      'getComputedStyle(document.querySelector("pre"), "::highlight(script-keyword)").color';
+
+    try {
+      await until(tab, '!!document.querySelector(".sidebar")');
+      await evaluate(`window.requests = 0;
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function(...args) {
+          window.requests++;
+          return send.apply(this, args);
+        };
+        chrome.storage.local.set({scripts: ${JSON.stringify(library)}})`);
+      expect(await evaluate('window.requests')).toBe(0);
+      await browser.setColorScheme(tab, 'light');
+      await evaluate('location.hash = "scripts"');
+      await until(tab, 'location.hash === "#script=watch.ts"');
+      await until(tab, 'CSS.highlights.get("script-type")?.size === 1');
+      expect(await evaluate('document.querySelector("pre").textContent')).toBe(
+        source,
+      );
+      expect(
+        await evaluate('document.querySelector("pre").childElementCount'),
+      ).toBe(0);
+      const light = await evaluate(color);
+
+      await browser.setColorScheme(tab, 'dark');
+      await until(tab, `${color} !== ${JSON.stringify(light)}`);
+      await evaluate('location.hash = "activity"');
+      await until(tab, `${keywords} === 0`);
+      await evaluate('history.back()');
+      await until(tab, `${keywords} > 0`);
+      expect(await evaluate('window.requests')).toBe(1);
+
+      // Capture the visible token during input, before a worker reply can
+      // conceal a frame of plain text. Both edits shift its offsets.
+      await evaluate(`{
+        const input = document.querySelector('.script-code textarea');
+        const typeText = () => [...CSS.highlights.get('script-type')].map(
+          r => r.startContainer.data.slice(r.startOffset, r.endOffset)
+        );
+        window.duringInput = [];
+        for (const text of ['// editing\\n', '// test\\n']) {
+          input.value = text + ${JSON.stringify(source)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          window.duringInput.push(typeText());
+        }
+      }`);
+      await until(tab, 'CSS.highlights.get("script-comment")?.size === 1');
+      expect(await evaluate('window.duringInput')).toEqual([
+        ['Element'],
+        ['Element'],
+      ]);
+      expect(await evaluate('CSS.highlights.get("script-type").size')).toBe(1);
+      expect(await evaluate('window.requests')).toBe(2);
+      await evaluate(`{
+        const input = document.querySelector('.script-code textarea');
+        input.value = ${JSON.stringify(source)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }`);
+      await until(
+        tab,
+        'window.requests === 3 && CSS.highlights.get("script-type")?.size === 1',
+      );
+      await evaluate('chrome.storage.local.remove("scripts")');
+      await until(
+        tab,
+        'CSS.highlights.get("script-type")?.size === 0 && document.querySelector("#example") && CSS.highlights.get("script-property")?.size === 4',
+      );
+      expect(await evaluate('window.requests')).toBe(4);
+    } finally {
+      await evaluate('chrome.storage.local.remove("scripts")');
+      await browser.closeTab(tab);
+    }
+  });
+
+  test('toggles comments and deletes script lines with native undo', async () => {
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html`,
+    );
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const source = 'first();\n  second();\nthird();';
+    const library = {
+      ...EMPTY_LIBRARY,
+      scripts: [readScript('comments.ts', source)],
+    };
+
+    try {
+      await until(tab, '!!document.querySelector(".sidebar")');
+      await evaluate(
+        `chrome.storage.local.set({scripts: ${JSON.stringify(library)}})`,
+      );
+      await evaluate('location.hash = "scripts"');
+      await until(tab, 'location.hash === "#script=comments.ts"');
+      await evaluate(`{
+        window.editor = document.querySelector('.script-code textarea');
+        window.toggleComment = () => editor.dispatchEvent(new KeyboardEvent('keydown', {
+          key: '/', metaKey: true, bubbles: true, cancelable: true,
+        }));
+        editor.focus();
+        editor.setSelectionRange(14, 14);
+        toggleComment();
+      }`);
+      await until(
+        tab,
+        `editor.value === ${JSON.stringify(source.replace('second', '// second'))} &&
+        editor.selectionStart === 17 && editor.selectionEnd === 17 &&
+        document.querySelector('.script-link.is-dirty') &&
+        CSS.highlights.get('script-comment')?.size === 1`,
+      );
+      await evaluate('toggleComment()');
+      await until(
+        tab,
+        `editor.value === ${JSON.stringify(source)} && editor.selectionStart === 14 &&
+        !document.querySelector('.script-link.is-dirty')`,
+      );
+      await evaluate(
+        'editor.setSelectionRange(0, 21, "backward"); toggleComment()',
+      );
+      await until(
+        tab,
+        `editor.value === ${JSON.stringify('// first();\n//   second();\nthird();')} &&
+        editor.selectionDirection === "backward" && editor.selectionEnd === 27`,
+      );
+      await evaluate('document.execCommand("undo")');
+      await until(
+        tab,
+        `editor.value === ${JSON.stringify(source)} && !document.querySelector('.script-link.is-dirty')`,
+      );
+      await evaluate(`{
+        editor.setSelectionRange(0, 21);
+        editor.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'K', metaKey: true, shiftKey: true, bubbles: true, cancelable: true,
+        }));
+      }`);
+      await until(
+        tab,
+        `editor.value === "third();" && editor.selectionStart === 0 &&
+        editor.selectionEnd === 0 && !!document.querySelector('.script-link.is-dirty')`,
+      );
+      await evaluate('document.execCommand("undo")');
+      await until(
+        tab,
+        `editor.value === ${JSON.stringify(source)} && !document.querySelector('.script-link.is-dirty')`,
+      );
+    } finally {
+      await evaluate('chrome.storage.local.remove("scripts")');
+      await browser.closeTab(tab);
+    }
+  });
+
+  test('creates the example once, edits in place and protects external changes', async () => {
+    await browser.evaluate(
+      control,
+      'chrome.storage.local.remove("scriptsFolderPrompted")',
+    );
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html#scripts`,
+    );
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const click = (label: string) =>
+      evaluate(
+        `[...document.querySelectorAll('.app-scripts button')].find(b => b.textContent === '${label}').click()`,
+      );
+    const edit = (value: string) =>
+      evaluate(`{
+      const input = document.querySelector('.script-code textarea');
+      input.focus();
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    const source = 'document.querySelector(".script-code textarea").value';
+
+    try {
+      await until(tab, '!!document.querySelector("#example")');
+      await evaluate(`(async () => {
+        const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('editing', {create:true});
+        window.showDirectoryPicker = () => Promise.resolve(folder);
+        window.file = () => folder.getFileHandle('YouTube.ts');
+        window.readSource = async () => (await (await file()).getFile()).text();
+      })()`);
+      const initial = parse(string(), await evaluate(source));
+
+      await until(
+        tab,
+        'document.querySelector("dialog[open] .dialog-title")?.textContent === "Choose a scripts folder"',
+      );
+      await evaluate(
+        'document.querySelector("dialog .button-primary").click()',
+      );
+      await until(
+        tab,
+        "location.hash === '#script=YouTube.ts' && !!document.querySelector('.script-link[aria-current]')",
+      );
+      expect(await evaluate('readSource()')).toBe(initial);
+      expect(
+        await evaluate(`(async()=>{
+        const dir=await window.showDirectoryPicker();
+        const read=async name=>(await (await dir.getFileHandle(name)).getFile()).text();
+        return JSON.parse(await read('tsconfig.json')).compilerOptions.isolatedModules && (await read('chrome-commander.d.ts')).includes('waitForElement');
+      })()`),
+      ).toBe(true);
+      await edit('invalid {');
+      await click('Save');
+      await until(
+        tab,
+        '!!document.querySelector(".script-editor .script-error")?.textContent',
+      );
+      expect(await evaluate('readSource()')).toBe(initial);
+      const updated = `${initial.replace('YouTube distractions', 'Edited script')}\n// new comment`;
+
+      await edit(updated);
+      await until(tab, 'CSS.highlights.get("script-comment")?.size === 1');
+      await evaluate(
+        `document.querySelector('.script-sidebar input').dispatchEvent(new KeyboardEvent('keydown', {key:'s', metaKey:true}))`,
+      );
+      await until(
+        tab,
+        'document.querySelector(".script-head h3")?.textContent === "Edited script"',
+      );
+      expect(await evaluate('readSource()')).toBe(updated);
+      expect(await evaluate('location.hash')).toBe('#script=YouTube.ts');
+      await edit(initial);
+      const external = `${updated}\n// from another editor`;
+
+      await evaluate(`(async () => {
+        const writer = await (await file()).createWritable();
+        await writer.write(${JSON.stringify(external)});
+        await writer.close();
+      })()`);
+      expect(
+        await evaluate(`(() => {
+          const button = [...document.querySelectorAll('.script-folder button')]
+            .find(b => b.textContent === 'Sync now');
+          window.syncStarted = performance.now();
+          button.click();
+          return button.textContent === 'Syncing…' && button.ariaDisabled === 'true';
+        })()`),
+      ).toBe(true);
+      await until(tab, 'document.body.innerText.includes("folder changed")');
+      await until(
+        tab,
+        `[...document.querySelectorAll('.script-folder button')].some(
+          b => b.textContent === 'Sync now' && b.ariaDisabled !== 'true'
+        )`,
+      );
+      expect(await evaluate('performance.now() - syncStarted >= 400')).toBe(
+        true,
+      );
+      expect(await evaluate(source)).toBe(initial);
+      await click('Save');
+      await until(
+        tab,
+        'document.querySelector(".script-editor .script-error")?.textContent.includes("changed")',
+      );
+      expect(await evaluate('readSource()')).toBe(external);
+      expect(await evaluate(source)).toBe(initial);
+      await click('Discard');
+      await until(tab, `${source} === ${JSON.stringify(external)}`);
+      await click('Disconnect');
+      await until(tab, '!!document.querySelector("#example")');
+      await edit(`${initial}\n// unsaved`);
+      await click('Save to folder…');
+      await until(
+        tab,
+        'document.querySelector(".script-editor .script-error")?.textContent.includes("already exists")',
+      );
+      expect(await evaluate('readSource()')).toBe(external);
+      await click('Discard');
+    } finally {
+      await browser.closeTab(tab);
+    }
+  });
+
+  test('creates named TypeScript drafts, keeps them across navigation and writes only on Save', async () => {
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html#scripts`,
+    );
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const click = (label: string) =>
+      evaluate(
+        `[...document.querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(label)}).click()`,
+      );
+    const enterTitle = async (title: string, expected: string) => {
+      await until(
+        tab,
+        '!!document.querySelector(\'dialog[open] input[aria-label="Title"]\')',
+      );
+      expect(
+        await evaluate('document.querySelectorAll("dialog input").length'),
+      ).toBe(1);
+      expect(
+        await evaluate(
+          'document.querySelector("dialog .button-primary").disabled',
+        ),
+      ).toBe(true);
+      await evaluate(`{
+        const input=document.querySelector('dialog input');
+        input.value=${JSON.stringify(title)};
+        input.dispatchEvent(new Event('input'));
+      }`);
+
+      expect(
+        await evaluate(
+          "document.querySelector('dialog').innerText.includes('Use TypeScript')",
+        ),
+      ).toBe(false);
+      await until(
+        tab,
+        `document.querySelector('dialog output').value===${JSON.stringify(expected)}`,
+      );
+      await click('Create draft');
+    };
+    const input = 'document.querySelector(".script-code textarea")';
+
+    try {
+      await until(tab, '!!document.querySelector("#example")');
+      await evaluate(`(async()=>{
+        const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('creating',{create:true});
+        window.showDirectoryPicker=async()=>folder;
+        window.names=async()=> (await Array.fromAsync(folder.keys())).sort();
+        window.read=async name=>(await (await folder.getFileHandle(name)).getFile()).text();
+      })()`);
+      await click('+ New script');
+      await enterTitle('Test #1', 'test-1.ts');
+      await until(
+        tab,
+        `location.hash==='#script=test-1.ts' && document.activeElement===${input}`,
+      );
+      expect(await evaluate(`window.getSelection().toString()`)).toBe(
+        'https://example.com/*',
+      );
+      await evaluate(`{
+        const input=${input};
+        input.value+='const title: string = document.title;';
+        input.dispatchEvent(new Event('input'));
+      }`);
+      const source = await evaluate(`${input}.value`);
+
+      expect(await evaluate('names()')).toEqual([]);
+      await click('Save to folder…');
+      await until(
+        tab,
+        `document.querySelector('.script-state')?.textContent!=='New' && !!document.querySelector('[aria-label="Disable test-1.ts"]')`,
+      );
+      expect(await evaluate('names()')).toEqual([
+        'chrome-commander.d.ts',
+        'test-1.ts',
+        'tsconfig.json',
+      ]);
+      expect(await evaluate('read("test-1.ts")')).toBe(source);
+      expect(
+        await evaluate('document.querySelector(".script-name").textContent'),
+      ).toBe('Test #1');
+      await click('+ New script');
+      await enterTitle('USD/ILS', 'usd-ils.ts');
+      await until(
+        tab,
+        `location.hash==='#script=usd-ils.ts' && ${input}.value.includes('name: "USD/ILS"')`,
+      );
+      expect(await evaluate('names()')).toEqual([
+        'chrome-commander.d.ts',
+        'test-1.ts',
+        'tsconfig.json',
+      ]);
+      await evaluate(`document.querySelector('.script-link').click()`);
+      await until(
+        tab,
+        `location.hash==='#script=test-1.ts' && ${input}.value.includes('const title: string')`,
+      );
+      await evaluate('history.back()');
+      await until(
+        tab,
+        `location.hash==='#script=usd-ils.ts' && document.querySelector('.script-link[aria-current] .script-state')?.textContent==='New'`,
+      );
+      await evaluate(`(async()=>{
+        const folder=await window.showDirectoryPicker();
+        const external=await folder.getFileHandle("usd-ils.ts",{create:true});
+        const writer=await external.createWritable();
+        await writer.write("// external");
+        await writer.close();
+      })()`);
+      await click('Save');
+      await until(
+        tab,
+        `location.hash==='#script=usd-ils-2.ts' && !!document.querySelector('[aria-label="Disable usd-ils-2.ts"]')`,
+      );
+      expect(await evaluate('read("usd-ils.ts")')).toBe('// external');
+      expect(await evaluate('read("usd-ils-2.ts")')).toContain(
+        'name: "USD/ILS"',
+      );
+      expect(await evaluate('read("test-1.ts")')).toBe(source);
+      await click('+ New script');
+      await enterTitle('USD & ILS', 'usd-ils-3.ts');
+      await until(tab, `location.hash==='#script=usd-ils-3.ts'`);
+      await click('Discard');
+      await until(
+        tab,
+        `document.querySelectorAll('.script-link').length===3 && location.hash!=='#script=usd-ils-3.ts'`,
+      );
+      expect(await evaluate('names()')).toEqual([
+        'chrome-commander.d.ts',
+        'test-1.ts',
+        'tsconfig.json',
+        'usd-ils-2.ts',
+        'usd-ils.ts',
+      ]);
+      await click('Disconnect');
+      await until(tab, '!!document.querySelector("#example")');
+    } finally {
+      await browser.closeTab(tab);
+    }
+  });
+
+  test('confirms file deletion, protects newer versions and selects a neighbor', async () => {
+    const tab = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html#scripts`,
+    );
+    const evaluate = (expression: string) => browser.evaluate(tab, expression);
+    const click = (label: string) =>
+      evaluate(
+        `[...document.querySelectorAll('.app-scripts button')].find(b => b.textContent === '${label}').click()`,
+      );
+    const input = 'document.querySelector(".script-code textarea")';
+
+    try {
+      await until(tab, '!!document.querySelector("#example")');
+      await evaluate(`(async () => {
+        const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('deletion', {create:true});
+        window.showDirectoryPicker = async () => folder;
+        window.write = async (name, source) => {
+          const file = await folder.getFileHandle(name, {create:true});
+          const writer = await file.createWritable();
+          await writer.write(source);
+          await writer.close();
+        };
+        window.names = async () => (await Array.fromAsync(folder.keys())).sort();
+        window.confirm = message => { window.promptText = message; return false; };
+        await write('tsconfig.json', '{"custom":true}');
+        await write('ignore.js', 'ignored');
+        for (const name of ['a.ts','b.ts','c.ts']) await write(name, 'invalid {');
+      })()`);
+      await click('Link folder…');
+      await until(tab, 'location.hash === "#script=a.ts"');
+      expect(
+        await evaluate(`(async()=>{
+        const dir=await window.showDirectoryPicker();
+        return (await (await dir.getFileHandle('tsconfig.json')).getFile()).text();
+      })()`),
+      ).toBe('{"custom":true}');
+      await evaluate('location.hash = "script=b.ts"');
+      await until(
+        tab,
+        '!!document.querySelector(\'[aria-label="Delete b.ts"]\')',
+      );
+      await evaluate(`{
+        const input = ${input};
+        input.value = 'draft';
+        input.dispatchEvent(new Event('input'));
+      }`);
+      await click('Delete');
+      await until(
+        tab,
+        'window.promptText?.includes("b.ts") && window.promptText.includes("unsaved")',
+      );
+      expect(await evaluate('names()')).toEqual([
+        'a.ts',
+        'b.ts',
+        'c.ts',
+        'chrome-commander.d.ts',
+        'ignore.js',
+        'tsconfig.json',
+      ]);
+      expect(await evaluate(`${input}.value`)).toBe('draft');
+
+      await evaluate(
+        'window.confirm = () => true; write("b.ts", "replacement")',
+      );
+      await click('Delete');
+      await until(tab, 'document.body.innerText.includes("script changed")');
+      expect(await evaluate(`${input}.value`)).toBe('draft');
+      await click('Discard');
+      await until(tab, `${input}?.value === "replacement"`);
+      await evaluate(`{
+        const input = ${input};
+        input.value = 'second draft';
+        input.dispatchEvent(new Event('input'));
+      }`);
+      await click('Delete');
+      await until(
+        tab,
+        'location.hash === "#script=c.ts" && !document.querySelector(".script-link.is-dirty")',
+      );
+      expect(await evaluate('names()')).toEqual([
+        'a.ts',
+        'c.ts',
+        'chrome-commander.d.ts',
+        'ignore.js',
+        'tsconfig.json',
+      ]);
+      await click('Delete');
+      await until(
+        tab,
+        'location.hash === "#script=a.ts" && document.querySelectorAll(".script-link").length === 1',
+      );
+      expect(await evaluate('names()')).toEqual([
+        'a.ts',
+        'chrome-commander.d.ts',
+        'ignore.js',
+        'tsconfig.json',
+      ]);
+      await click('Disconnect');
+      await until(tab, '!!document.querySelector("#example")');
+    } finally {
+      await browser.closeTab(tab);
+    }
+  });
+
+  async function openScriptsWithAccess(): Promise<void> {
+    await seed([]);
+    await browser.evaluate(
+      control,
+      'chrome.storage.local.set({scriptsFolderPrompted:true})',
+    );
+
+    if (await browser.evaluate(control, '!!chrome.userScripts')) {
+      await browser.evaluate(control, 'location.hash = "scripts"');
+      await until(control, "document.body?.innerText.includes('Link folder…')");
+
+      return;
+    }
+    const details = await browser.open(
+      `chrome://extensions/?id=${browser.extensionId}`,
+    );
+    const toggle = `document.querySelector('extensions-manager')?.shadowRoot.querySelector('extensions-detail-view')?.shadowRoot.querySelector('#allow-user-scripts')`;
+
+    await until(
+      details,
+      `Boolean(${toggle}?.shadowRoot.querySelector("cr-toggle"))`,
+    );
+    await browser.evaluate(
+      details,
+      `${toggle}.shadowRoot.querySelector("cr-toggle").click()`,
+    );
+    await until(details, `${toggle}.checked === true`);
+    await browser.closeTab(details);
+    control = await browser.open(
+      `chrome-extension://${browser.extensionId}/options.html#scripts`,
+    );
+    await until(control, "document.body?.innerText.includes('Link folder…')");
+  }
+
+  test('bulk actions cover filtered scripts and protect drafts and changed revisions', async () => {
+    await openScriptsWithAccess();
+    const evaluate = (expression: string) =>
+      browser.evaluate(control, expression);
+    const click = (label: string) => evaluate(`findButton('${label}').click()`);
+
+    await evaluate(`(async () => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('bulk', {create:true});
+      window.showDirectoryPicker = async () => folder;
+      window.findButton = label => [...document.querySelectorAll('.app-scripts button')].find(b => b.textContent === label);
+      window.writeFile = async (name, title) => {
+        const file = await folder.getFileHandle(name, {create:true});
+        const writer = await file.createWritable();
+        await writer.write(title ? "export const metadata = { name: '" + title + "', matches: ['https://example.org/*'] };" : 'invalid {');
+        await writer.close();
+      };
+      for (const name of ['a', 'b', 'c', 'd']) await writeFile(name + '.ts', name);
+      await writeFile('invalid.ts');
+    })()`);
+    await click('Link folder…');
+    await until(
+      control,
+      `location.hash === '#script=a.ts' && !findButton('Enable all').disabled && findButton('Disable all').disabled`,
+    );
+    await evaluate(`(async () => {
+      window.editor = document.querySelector('.script-code textarea');
+      editor.value = 'unsaved draft';
+      editor.dispatchEvent(new Event('input'));
+      const search = document.querySelector('[aria-label="Filter scripts"]');
+      search.value = 'a.ts';
+      search.dispatchEvent(new Event('input'));
+      await writeFile('b.ts', 'Replacement');
+      await writeFile('new.ts', 'New');
+      findButton('Enable all').click();
+    })()`);
+    await until(
+      control,
+      `!findButton('Disable all').disabled && document.querySelector('.script-folder [role=status]').textContent.includes('2 of 6 enabled')`,
+    );
+    const enabledFiles = `chrome.storage.local.get('scripts').then(({scripts}) => scripts.scripts.filter(s => s.enabled).map(s => s.fileName))`;
+
+    expect(await evaluate(enabledFiles)).toEqual(['c.ts', 'd.ts']);
+    await until(
+      control,
+      'chrome.userScripts.getScripts().then(items => items.length === 2)',
+    );
+    expect(
+      await evaluate(
+        'document.querySelectorAll(".script-link:not([hidden])").length',
+      ),
+    ).toBe(1);
+    await click('Disable all');
+    await until(
+      control,
+      `!findButton('Enable all').disabled && findButton('Disable all').disabled`,
+    );
+    await until(
+      control,
+      'chrome.userScripts.getScripts().then(items => items.length === 0)',
+    );
+    expect(await evaluate(enabledFiles)).toEqual([]);
+    expect(
+      await evaluate('document.querySelector(".script-code textarea").value'),
+    ).toBe('unsaved draft');
+    await click('Discard');
+    await until(control, '!document.querySelector(".script-link.is-dirty")');
+    await click('Enable all');
+    await until(
+      control,
+      `!findButton('Disable all').disabled && findButton('Enable all').disabled`,
+    );
+    expect(await evaluate(enabledFiles)).toEqual([
+      'a.ts',
+      'b.ts',
+      'c.ts',
+      'd.ts',
+      'new.ts',
+    ]);
+    await until(
+      control,
+      'chrome.userScripts.getScripts().then(items => items.length === 5)',
+    );
+    await click('Disconnect');
+    await until(control, "document.body?.innerText.includes('Link folder…')");
+  });
+
+  test('runs saved TypeScript on reload and pauses changes from outside the editor', async () => {
+    await openScriptsWithAccess();
+    const source = `export const metadata = {
+      name: 'Test page', matches: ['http://127.0.0.1/late*'], runAt: 'document-start',
+    };
+    const phase: string = document.readyState;
+    cc.addStyle('h1 { display: none !important }');
+    const target: Element = await cc.waitForElement('p');
+    target.textContent = phase;
+    await cc.waitForElement('#finish');`;
+
+    await browser.evaluate(
+      control,
+      `(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('scripts', { create: true });
+      window.showDirectoryPicker = () => Promise.resolve(dir);
+      window.writeScript = async text => {
+        const file = await dir.getFileHandle('test.ts', { create: true });
+        const stream = await file.createWritable();
+        await stream.write(text);
+        await stream.close();
+      };
+      await window.writeScript(${JSON.stringify(source)});
+    })()`,
+    );
+
+    const click = (label: string) =>
+      browser.evaluate(
+        control,
+        `[...document.querySelectorAll('.app-scripts button')].find(b => b.textContent === '${label}').click()`,
+      );
+
+    await click('Link folder…');
+    await until(
+      control,
+      'Boolean(document.querySelector(\'[aria-label="Enable test.ts"]\'))',
+    );
+    await until(
+      control,
+      'chrome.userScripts.getScripts().then(items => items.length === 0)',
+    );
+    await click('Enable');
+    const registered =
+      'chrome.userScripts.getScripts().then(items => items.length)';
+
+    await until(control, `${registered}.then(n => n === 1)`);
+    const tab = await browser.open(`${base}/late?secret=hidden`);
+
+    await until(
+      tab,
+      `document.querySelector('p')?.textContent === 'loading' && getComputedStyle(document.querySelector('h1')).display === 'none'`,
+    );
+    await browser.evaluate(control, 'chrome.action.openPopup()');
+    const popup = await popupTarget();
+
+    await until(
+      popup,
+      `document.querySelector('.popup-scripts:not([hidden]) .badge')?.textContent === 'Running'`,
+    );
+    expect(
+      await browser.evaluate(
+        popup,
+        `document.querySelector('.popup-script-name').textContent`,
+      ),
+    ).toBe('Test page');
+    await browser.evaluate(tab, `document.querySelector('p').id='finish'`);
+    await until(
+      popup,
+      `document.querySelector('.popup-scripts .badge')?.textContent === 'Ran'`,
+    );
+    await until(
+      popup,
+      `document.querySelector('.popup-section:last-of-type .badge')?.textContent === 'Ran'`,
+    );
+    await browser
+      .evaluate(popup, `document.querySelector('.popup-script-name').click()`)
+      .catch(() => undefined);
+    const editorUrl = `chrome-extension://${browser.extensionId}/options.html#script=test.ts`;
+    const scriptEditor = await waitFor(
+      async () =>
+        (await browser.targets()).some(
+          (target) => target.url === editorUrl && target.targetId !== control,
+        ),
+      CLOSE_TIMEOUT_MS,
+    );
+
+    expect(scriptEditor).toBe(true);
+    const editor = (await browser.targets()).find(
+      (target) => target.url === editorUrl && target.targetId !== control,
+    );
+
+    if (editor) {
+      await browser.closeTab(editor.targetId);
+    }
+    expect(await closes(popup)).toBe(true);
+    expect((await settledActivity())[0]).toMatchObject({
+      ruleName: 'Test page',
+      outcome: 'fired',
+      url: `${base}/late`,
+    });
+    await browser.evaluate(
+      control,
+      'chrome.storage.local.set({ settings: { enabled: false } })',
+    );
+    await until(control, `${registered}.then(n => n === 0)`);
+    await until(
+      control,
+      `document.querySelector('.script-state')?.textContent==='Paused'`,
+    );
+    // Identical URL, with the previous run still present in global activity.
+    const other = await browser.open(`${base}/late?secret=hidden`);
+
+    await until(other, '!!document.querySelector("p")');
+    await browser.evaluate(control, 'chrome.action.openPopup()');
+    const otherPopup = await popupTarget();
+
+    await until(
+      otherPopup,
+      `!!document.querySelector('.popup-scripts[hidden] h2')`,
+    );
+    expect(
+      await browser.evaluate(
+        otherPopup,
+        `document.querySelector('.popup-entry')?.innerText.includes('Test page')`,
+      ),
+    ).toBe(true);
+    await browser.closeTab(other);
+    await browser.evaluate(
+      control,
+      'chrome.storage.local.set({ settings: { enabled: true } })',
+    );
+    await until(control, `${registered}.then(n => n === 1)`);
+    const saved = source
+      .replace('Test page', 'Edited TypeScript')
+      .replace(
+        'target.textContent = phase;',
+        'target.textContent = "updated";',
+      );
+
+    await browser.evaluate(
+      control,
+      `{
+      const input = document.querySelector('.script-code textarea');
+      input.value = ${JSON.stringify(saved)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`,
+    );
+    await click('Save');
+    await until(
+      control,
+      "document.querySelector('.script-head h3')?.textContent === 'Edited TypeScript' && !!document.querySelector('[aria-label=\"Disable test.ts\"]')",
+    );
+    expect(
+      await browser.evaluate(
+        control,
+        `(async () => {
+      const folder = await window.showDirectoryPicker();
+      return (await (await folder.getFileHandle('test.ts')).getFile()).text();
+    })()`,
+      ),
+    ).toBe(saved);
+    await browser.evaluate(tab, 'location.reload()').catch(() => undefined);
+    await until(tab, `document.querySelector('p')?.textContent === 'updated'`);
+    await browser.evaluate(tab, `document.querySelector('p').id='finish'`);
+    await until(
+      control,
+      "chrome.storage.local.get('activity').then(({activity}) => activity[0]?.ruleName === 'Edited TypeScript' && activity[0]?.outcome === 'fired')",
+    );
+    await browser.closeTab(tab);
+    await browser.evaluate(
+      control,
+      `window.writeScript(${JSON.stringify(`${source}\n// edited`)})`,
+    );
+    await click('Sync now');
+    await until(control, `${registered}.then(n => n === 0)`);
+    await until(
+      control,
+      'Boolean(document.querySelector(\'[aria-label="Enable test.ts"]\'))',
+    );
+    // An editor can save between the last scan and clicking Enable.
+    const replacement = `export const metadata = { name: 'Replacement', matches: ['http://127.0.0.1/form*'] };
+      throw new Error(location.href);`;
+
+    await browser.evaluate(
+      control,
+      `window.writeScript(${JSON.stringify(replacement)})`,
+    );
+    await click('Enable');
+    await until(
+      control,
+      "document.querySelector('.script-head h3')?.textContent === 'Replacement'",
+    );
+    await until(control, `${registered}.then(n => n === 0)`);
+    await click('Enable');
+    await until(control, `${registered}.then(n => n === 1)`);
+    const failed = await browser.open(`${base}/form?secret=hidden`);
+
+    await until(
+      control,
+      "chrome.storage.local.get('activity').then(({activity}) => activity[0]?.outcome === 'failed')",
+    );
+    const [entry] = await activity();
+
+    expect(entry?.ruleName).toBe('Replacement');
+    expect(JSON.stringify(entry)).not.toContain('hidden');
+    await browser.evaluate(control, 'chrome.storage.local.set({activity:[]})');
+    await browser.evaluate(control, 'chrome.action.openPopup()');
+    const failedPopup = await popupTarget();
+
+    await until(
+      failedPopup,
+      `document.querySelector('.popup-scripts:not([hidden]) .badge')?.textContent === 'Failed'`,
+    );
+    expect(
+      await browser.evaluate(
+        failedPopup,
+        `document.querySelector('.popup-script-name').textContent`,
+      ),
+    ).toBe('Replacement');
+    await browser.closeTab(failed);
+    await browser.evaluate(control, 'window.confirm = () => true');
+    await click('Delete');
+    await until(control, `${registered}.then(n => n === 0)`);
+    await until(
+      control,
+      'location.hash === "#scripts" && !!document.querySelector("#example") && !document.querySelector(".script-link")',
+    );
+    await browser.evaluate(
+      control,
+      'window.showDirectoryPicker().then(folder => folder.removeEntry("tsconfig.json"))',
+    );
+    await until(
+      control,
+      `[...document.querySelectorAll('.script-folder button')].some(b => b.textContent === 'Sync now')`,
+    );
+    await click('Sync now');
+    await until(
+      control,
+      'window.showDirectoryPicker().then(async folder => (await (await folder.getFileHandle("tsconfig.json")).getFile()).size > 0)',
+    );
+    expect(
+      await browser.evaluate(
+        control,
+        'window.showDirectoryPicker().then(async folder => (await Array.fromAsync(folder.keys())).sort())',
+      ),
+    ).toEqual(['chrome-commander.d.ts', 'tsconfig.json']);
+    expect(
+      await browser.evaluate(
+        control,
+        'document.querySelectorAll("[aria-label^=\\"Delete \\"]").length',
+      ),
+    ).toBe(0);
+    await click('Disconnect');
+    await until(control, `${registered}.then(n => n === 0)`);
+    await until(control, "document.body?.innerText.includes('Link folder…')");
   });
 });

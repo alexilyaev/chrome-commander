@@ -126,3 +126,23 @@ export function chromeFileSyncDeps(store: KeyValueStore): FileSyncDeps {
     withLock: (task) => navigator.locks.request(LOCK_NAME, task),
   };
 }
+
+const SCRIPTS_KEY = 'scripts-folder';
+
+export async function loadScriptsFolder(): Promise<FileSystemDirectoryHandle | null> {
+  const stored: unknown = await inStore('readonly', (store) =>
+    store.get(SCRIPTS_KEY),
+  );
+
+  return stored instanceof FileSystemDirectoryHandle ? stored : null;
+}
+
+export async function saveScriptsFolder(
+  folder: FileSystemDirectoryHandle | null,
+): Promise<void> {
+  if (folder) {
+    await inStore('readwrite', (store) => store.put(folder, SCRIPTS_KEY));
+  } else {
+    await inStore('readwrite', (store) => store.delete(SCRIPTS_KEY));
+  }
+}

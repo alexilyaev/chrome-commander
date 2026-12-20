@@ -1,4 +1,5 @@
 import { describeThen, describeWhen, ruleTitle } from '../../shared/describe';
+import { scriptFileName } from '../../shared/file-name';
 import type { ConflictChoice, RuleConflict } from '../../shared/rule-merge';
 import type { Rule } from '../../shared/rule-schema';
 import { splitUrlPatterns } from '../../shared/url-pattern';
@@ -111,14 +112,15 @@ export function chooseMode(
   );
 }
 
-function nameInput(initial: string): HTMLInputElement {
+function nameInput(initial: string, title = false): HTMLInputElement {
   const input = h('input', {
-    class: 'input mono',
-    attrs: { 'aria-label': 'File name', autofocus: '' },
+    class: title ? 'input' : 'input mono',
+    attrs: { 'aria-label': title ? 'Title' : 'File name', autofocus: '' },
   });
-  const stem = initial.toLowerCase().endsWith('.json')
-    ? initial.length - '.json'.length
-    : initial.length;
+  const stem =
+    !title && initial.toLowerCase().endsWith('.json')
+      ? initial.length - '.json'.length
+      : initial.length;
 
   input.type = 'text';
   input.value = initial;
@@ -132,7 +134,7 @@ function nameInput(initial: string): HTMLInputElement {
     { once: true },
   );
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       input
         .closest('dialog')
@@ -142,6 +144,63 @@ function nameInput(initial: string): HTMLInputElement {
   });
 
   return input;
+}
+
+export function askScriptsFolder() {
+  return ask(
+    'Choose a scripts folder',
+    [
+      h('p', {
+        text: 'Choose a dedicated folder for your .ts scripts. Use a synced folder to share them across devices.',
+      }),
+      h('p', {
+        text: 'Chrome Commander adds tsconfig.json and chrome-commander.d.ts if missing. An empty folder also gets a YouTube example.',
+      }),
+    ],
+    [{ label: 'Choose folder…', value: true, primary: true }],
+  );
+}
+
+export async function askScriptTitle(taken: ReadonlySet<string>) {
+  const input = nameInput('', true);
+
+  input.placeholder = 'Hide YouTube distractions';
+  const preview = h('output', {
+    class: 'mono muted truncate script-name-preview',
+    attrs: { 'aria-label': 'File name' },
+  });
+
+  function update(): void {
+    const title = input.value.trim();
+
+    preview.value = title ? scriptFileName(title, taken) : '';
+    preview.title = preview.value;
+    const create = input
+      .closest('dialog')
+      ?.querySelector<HTMLButtonElement>('.button-primary');
+
+    if (create) {
+      create.disabled = !title;
+    }
+  }
+
+  input.addEventListener('input', update);
+  const result = ask(
+    'New script',
+    [
+      h('label', { class: 'dialog-field script-name-field' }, ['Title', input]),
+      preview,
+    ],
+    [{ label: 'Create draft', value: true, primary: true }],
+  );
+
+  update();
+
+  if (!(await result)) {
+    return null;
+  }
+
+  return input.value.trim();
 }
 
 /** The name for a new sync file, or a new name for the linked one. */

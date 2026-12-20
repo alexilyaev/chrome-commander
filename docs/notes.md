@@ -140,6 +140,16 @@ copy afterwards. The journal can hold whatever an older version logged.
 
 ## Driving Chrome in tests
 
+**Allow User Scripts starts off in a fresh profile.** The script test opens
+the extension's Chrome details page in the throwaway profile, clicks the
+inner `cr-toggle` (clicking the row itself has no effect), waits for the
+checked state and opens a fresh options page. A context that saw an
+unavailable `chrome.userScripts` can keep that value after the toggle changes.
+
+**Chrome checks the query when matching a user script.** A pattern ending
+in `/form` skipped `/form?secret=hidden` in the live test. Use `/form*` when
+the pattern should allow any suffix, including a query.
+
 **Branded Chrome ignores `--load-extension`.** The harness installs the built
 extension with the DevTools command `Extensions.loadUnpacked`, which Chrome
 accepts only over `--remote-debugging-pipe`, and only with

@@ -69,9 +69,10 @@ import {
   resolveSyncConflicts,
   type SyncUi,
 } from './sync-flow';
-import { type ManualSync, renderSyncPanel } from './sync-panel';
+import { type ManualSync, MIN_SYNCING_MS, renderSyncPanel } from './sync-panel';
+import { createScriptsView } from './scripts-view';
 
-type View = 'rules' | 'activity';
+type View = 'rules' | 'scripts' | 'activity';
 
 interface Draft {
   rule: Rule;
@@ -84,10 +85,12 @@ interface Draft {
 
 const VIEWS: readonly (readonly [View, string])[] = [
   ['rules', 'Rules'],
+  ['scripts', 'Scripts'],
   ['activity', 'Activity'],
 ];
 
 const store = chrome.storage.local;
+const scriptsView = createScriptsView(store, syncHash);
 const app = byId('app', HTMLElement);
 const tabs = byId('tabs', HTMLElement);
 const master = byId('master', HTMLElement);
@@ -481,14 +484,16 @@ async function allowFileAccess(): Promise<void> {
 }
 
 function syncNow(): void {
+  if (view === 'scripts') {
+    scriptsView.refresh();
+  }
+
   void syncWithFile(fileSyncDeps).catch((error: unknown) => {
     console.error('File sync failed', error);
   });
 }
 
 let manualSync: ManualSync = { busy: false, checkedAt: 0 };
-/** Long enough to see that the button did something on a fast sync. */
-const MIN_SYNCING_MS = 400;
 
 function syncNowPressed(): void {
   if (manualSync.busy) {
@@ -736,7 +741,18 @@ function renderChrome(): void {
       const tab = button(
         label,
         () => {
+          const navigatingScripts =
+            view !== id && (view === 'scripts' || id === 'scripts');
+
           view = id;
+
+          if (navigatingScripts) {
+            history.pushState(
+              null,
+              '',
+              formatRoute(currentRoute()) || location.pathname,
+            );
+          }
           notice = '';
           render();
         },
@@ -760,12 +776,16 @@ function renderChrome(): void {
         void saveSettings(store, settings);
         render();
       },
-      'Turn all rules on or off',
+      'Turn all rules and scripts on or off',
     ),
   );
 }
 
 function currentRoute(): Route {
+  if (view === 'scripts') {
+    return scriptsView.route();
+  }
+
   if (view === 'activity') {
     return { kind: 'activity' };
   }
@@ -790,6 +810,18 @@ function render(): void {
   renderChrome();
   renderSync();
   app.className = `app app-${view}`;
+
+  if (view === 'scripts') {
+    scriptsView.setAutomation(settings.enabled);
+
+    if (!scriptsView.element.isConnected) {
+      app.replaceChildren(scriptsView.element);
+      scriptsView.open();
+    }
+
+    return;
+  }
+
   app.replaceChildren(
     ...(view === 'rules'
       ? rulesView()
@@ -852,8 +884,12 @@ function openFromHash(): void {
 
       break;
     }
+    case 'scripts':
+      view = route.kind;
+      scriptsView.select(route.fileName);
+      break;
     case 'activity':
-      view = 'activity';
+      view = route.kind;
       break;
     case 'rules':
       view = 'rules';
@@ -894,7 +930,7 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('hashchange', openFromHash);
 window.addEventListener('beforeunload', (event) => {
-  if (draft?.dirty) {
+  if (draft?.dirty || scriptsView.dirty()) {
     event.preventDefault();
   }
 });

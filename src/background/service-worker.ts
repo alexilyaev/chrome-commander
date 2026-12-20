@@ -9,6 +9,8 @@ import {
   SETTINGS_KEY,
 } from '../shared/storage';
 import { chromeFileSyncDeps } from '../shared/sync-handle';
+import { syncScripts } from '../shared/scripts';
+import { logScript } from './script-log';
 import { createActivityLog } from './activity-log';
 import { createLoopGuard } from './loop-guard';
 import {
@@ -32,6 +34,7 @@ let settleTimer: ReturnType<typeof setTimeout> | undefined;
 let lastFileCheck = 0;
 
 function syncFile(): void {
+  checkScripts();
   lastFileCheck = Date.now();
   void syncWithFile(fileSync).catch((error: unknown) => {
     console.error('File sync failed', error);
@@ -122,6 +125,7 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && SETTINGS_KEY in changes) {
+    checkScripts();
     void syncBadge();
   }
 
@@ -165,6 +169,46 @@ chrome.runtime.onMessage.addListener(
       .then(sendResponse);
 
     // Keep the message channel open for the asynchronous response.
+    return true;
+  },
+);
+
+function checkScripts(): void {
+  void syncScripts(store).catch((error: unknown) => {
+    console.error('Script sync failed', error);
+  });
+}
+
+chrome.runtime.onUserScriptMessage.addListener(
+  (message: unknown, sender, reply) => {
+    if (sender.id !== chrome.runtime.id) {
+      return false;
+    }
+
+    void logScript(
+      {
+        ...deps,
+        notify: (tabId, documentId, update) => {
+          // The document may have navigated away before its report arrived.
+          void chrome.tabs
+            .sendMessage(tabId, update, { documentId })
+            .catch(() => undefined);
+        },
+        disable: (id, reason) =>
+          syncScripts(store, { id, enabled: false, reason }),
+      },
+      message,
+      sender,
+    ).then(
+      () => {
+        reply();
+      },
+      (error: unknown) => {
+        console.error('Script activity failed', error);
+        reply();
+      },
+    );
+
     return true;
   },
 );

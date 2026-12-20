@@ -12,6 +12,8 @@ import {
   SETTINGS_KEY,
 } from '../shared/storage';
 import { createEngine } from './engine';
+import { PAGE_SCRIPTS_PORT } from '../shared/page-scripts';
+import { createPageScripts } from './page-scripts';
 
 const store = chrome.storage.local;
 let observer: MutationObserver | null = null;
@@ -138,6 +140,22 @@ function dispose(): void {
     navigation.removeEventListener('navigatesuccess', onPageChanged);
   }
 }
+
+const pageScripts = createPageScripts();
+
+chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+  if (sender.id === chrome.runtime.id) {
+    pageScripts.update(message);
+  }
+});
+chrome.runtime.onConnect.addListener((port) => {
+  if (
+    port.name === PAGE_SCRIPTS_PORT &&
+    port.sender?.id === chrome.runtime.id
+  ) {
+    pageScripts.subscribe(port);
+  }
+});
 
 chrome.storage.onChanged.addListener(onStorageChanged);
 document.addEventListener('DOMContentLoaded', onPageChanged);

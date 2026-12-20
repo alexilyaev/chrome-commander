@@ -29,6 +29,7 @@ const PACKAGE_JSON_SCHEMA = looseObject({
 const MODULE_ENTRYPOINTS = [
   'background/service-worker.ts',
   'ui/options/options.ts',
+  'ui/options/script-highlight-worker.ts',
   'ui/popup/popup.ts',
 ];
 /** Chrome runs content scripts as classic scripts, so this one is an IIFE. */
