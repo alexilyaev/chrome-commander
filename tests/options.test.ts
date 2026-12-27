@@ -14,8 +14,13 @@ import {
   serializeRules,
 } from '../src/ui/options/rule-transfer';
 import { formatRoute, parseRoute } from '../src/ui/options/route';
+import { renderRuleEditor } from '../src/ui/options/rule-editor';
 import { dropIndex, moveCondition, moveItem } from '../src/ui/options/reorder';
 import { reloadIfRebuilt } from '../src/ui/options/reload-on-rebuild';
+import {
+  readSidebarScroll,
+  writeSidebarScroll,
+} from '../src/ui/options/sidebar-scroll';
 import {
   deleteLines,
   toggleLineComments,
@@ -179,7 +184,7 @@ describe('validateRule', () => {
         },
       ],
       actions: [
-        { kind: 'close-tab' },
+        { kind: 'close-tab', showCountdown: true, countdownSeconds: 3 },
         { kind: 'navigate', url: 'example.com' },
       ],
     };
@@ -195,6 +200,19 @@ describe('validateRule', () => {
   test('requires an action', () => {
     expect(validateRule({ ...makeRule(), actions: [] }, document)).toEqual([
       'Add at least one action.',
+    ]);
+  });
+
+  test('rejects an out-of-range close-tab countdown when shown', () => {
+    const rule: Rule = {
+      ...makeRule(),
+      actions: [
+        { kind: 'close-tab', showCountdown: true, countdownSeconds: 0 },
+      ],
+    };
+
+    expect(validateRule(rule, document)).toEqual([
+      'Action 1: enter a countdown between 1 and 600 seconds.',
     ]);
   });
 });
@@ -449,5 +467,135 @@ describe('reloadIfRebuilt', () => {
 
   test('ignores a manifest it cannot read', async () => {
     expect(await run('not a manifest')).toEqual({ result: false, reloads: 0 });
+  });
+});
+
+describe('rule editor', () => {
+  test('shows a countdown dropdown and seconds input next to Close the tab, defaulting to 3s', () => {
+    const rule = createRule('https://example.com/*');
+    let changes = 0;
+    let restructures = 0;
+    const render = (): HTMLElement =>
+      renderRuleEditor(
+        { rule, isNew: true, dirty: false, problems: [] },
+        {
+          onChange: () => {
+            changes += 1;
+          },
+          onRestructure: () => {
+            restructures += 1;
+          },
+          onSave: () => undefined,
+          onDelete: () => undefined,
+          onDuplicate: () => undefined,
+          onDiscard: () => undefined,
+        },
+      );
+
+    let form = render();
+    let select = form.querySelector<HTMLSelectElement>(
+      'select[aria-label="Close tab countdown"]',
+    );
+    let seconds = form.querySelector<HTMLInputElement>(
+      'input[aria-label="Seconds to count down"]',
+    );
+
+    expect(select?.value).toBe('show');
+    expect(
+      [...(select?.options ?? [])].map((option) => [option.value, option.text]),
+    ).toEqual([
+      ['show', 'Show countdown'],
+      ['hide', 'No countdown'],
+    ]);
+    expect(seconds?.value).toBe('3');
+    expect(seconds?.step).toBe('1');
+    expect(seconds?.min).toBe('1');
+
+    if (seconds) {
+      seconds.value = '5';
+      seconds.dispatchEvent(new Event('input'));
+    }
+
+    expect(changes).toBe(1);
+    expect(rule.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: true,
+      countdownSeconds: 5,
+    });
+
+    if (select) {
+      select.value = 'hide';
+      select.dispatchEvent(new Event('change'));
+    }
+
+    expect(restructures).toBe(1);
+    expect(rule.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: false,
+      countdownSeconds: 5,
+    });
+
+    form = render();
+    select = form.querySelector<HTMLSelectElement>(
+      'select[aria-label="Close tab countdown"]',
+    );
+    seconds = form.querySelector<HTMLInputElement>(
+      'input[aria-label="Seconds to count down"]',
+    );
+
+    expect(select?.value).toBe('hide');
+    expect(seconds).toBeNull();
+
+    // Clearing the seconds field and hiding the countdown restores the default so validation passes.
+    rule.actions[0] = {
+      kind: 'close-tab',
+      showCountdown: true,
+      countdownSeconds: 0,
+    };
+    form = render();
+    select = form.querySelector<HTMLSelectElement>(
+      'select[aria-label="Close tab countdown"]',
+    );
+
+    if (select) {
+      select.value = 'hide';
+      select.dispatchEvent(new Event('change'));
+    }
+
+    expect(rule.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: false,
+      countdownSeconds: 3,
+    });
+  });
+});
+
+describe('sidebar scroll persistence', () => {
+  test('round-trips non-negative scroll positions and ignores invalid values', () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        saved.set(key, value);
+      },
+    };
+
+    expect(readSidebarScroll('k', storage)).toBeNull();
+
+    writeSidebarScroll('k', 247.5, storage);
+    expect(readSidebarScroll('k', storage)).toBe(247.5);
+
+    writeSidebarScroll('k', 0, storage);
+    expect(readSidebarScroll('k', storage)).toBe(0);
+
+    writeSidebarScroll('k', -10, storage);
+    writeSidebarScroll('k', Number.NaN, storage);
+    expect(readSidebarScroll('k', storage)).toBe(0);
+
+    saved.set('k', 'not-a-number');
+    expect(readSidebarScroll('k', storage)).toBeNull();
+
+    saved.set('k', '');
+    expect(readSidebarScroll('k', storage)).toBeNull();
   });
 });

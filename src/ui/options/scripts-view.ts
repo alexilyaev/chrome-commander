@@ -664,7 +664,8 @@ export function createScriptsView(store: KeyValueStore, syncHash: () => void) {
     ) {
       return;
     }
-    const reveal = !library || selected !== active?.original?.fileName;
+    const initial = !library;
+    const reveal = initial || selected !== active?.original?.fileName;
 
     status.textContent =
       latest.folder && !latest.error ? 'Checked just now' : '';
@@ -674,7 +675,7 @@ export function createScriptsView(store: KeyValueStore, syncHash: () => void) {
       : latest.error || (chrome.userScripts ? '' : ALLOW_SCRIPTS);
     rebuildFiles();
     renderFolder(latest);
-    showSelection(reveal);
+    showSelection(reveal && !(initial && list.consumeRestoredScroll()));
   }
 
   function rebuildFiles(): void {

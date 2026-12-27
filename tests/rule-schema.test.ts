@@ -22,6 +22,33 @@ describe('RULE_SCHEMA', () => {
       negate: false,
       join: 'and',
     });
+    expect(rule.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: true,
+      countdownSeconds: 3,
+    });
+  });
+
+  test('preserves close-tab countdown settings when explicitly configured', () => {
+    const disabled = makeRule({
+      actions: [{ kind: 'close-tab', showCountdown: false }],
+    });
+    const custom = makeRule({
+      actions: [
+        { kind: 'close-tab', showCountdown: true, countdownSeconds: 7 },
+      ],
+    });
+
+    expect(disabled.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: false,
+      countdownSeconds: 3,
+    });
+    expect(custom.actions[0]).toEqual({
+      kind: 'close-tab',
+      showCountdown: true,
+      countdownSeconds: 7,
+    });
   });
 
   test('the seeded example rule is valid and switched off', () => {
@@ -44,6 +71,14 @@ describe('RULE_SCHEMA', () => {
       { actions: [{ kind: 'navigate', url: 'javascript:alert(1)' }] },
     ],
     ['a negative delay', { delayMs: -1 }],
+    [
+      'a zero close-tab countdown',
+      { actions: [{ kind: 'close-tab', countdownSeconds: 0 }] },
+    ],
+    [
+      'a non-integer close-tab countdown',
+      { actions: [{ kind: 'close-tab', countdownSeconds: 1.5 }] },
+    ],
     ['an unknown action', { actions: [{ kind: 'explode' }] }],
   ])('rejects %s', (_label, overrides) => {
     const candidate = { ...makeRule(), ...overrides };

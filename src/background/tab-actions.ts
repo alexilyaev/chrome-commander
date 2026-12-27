@@ -3,6 +3,7 @@ import {
   ACTION_OK,
   actionFailed,
   type ActionResult,
+  type CloseCountdownMessage,
   type RunLogMessage,
   type TabActionMessage,
 } from '../shared/messages';
@@ -49,6 +50,7 @@ export interface HandlerDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   record: ActivityLog['record'];
+  onCloseCountdown?: (tabId: number, message: CloseCountdownMessage) => void;
 }
 
 async function perform(
@@ -176,52 +178,101 @@ export async function handleTabAction(
     return actionFailed(reason);
   }
 
-  for (const wait of tail.waits) {
-    await deps.record(
-      runId,
-      { steps: [runStep(deps.now(), 'info', describeAction(wait))] },
-      start,
-    );
-    await deps.sleep(wait.ms);
-  }
-
-  // A wait is long enough for the user to have switched the rule off.
-  const stopped =
-    tail.waits.length > 0 ? await ruleAndSwitch(deps, rule.id) : rule;
-
-  if (typeof stopped === 'string') {
-    await end(deps, runId, start, 'failed', stopped);
-
-    return actionFailed(stopped);
-  }
-
-  const description = describeAction(tail.action);
-  const unloadsIntoRule = tail.action.kind !== 'close-tab';
-
-  if (
-    unloadsIntoRule &&
-    !(await deps.guard.allow(sender.tabId, rule.id, deps.now()))
-  ) {
-    const reason = `${description}: stopped, the rule kept re-triggering on this tab`;
-
-    await end(deps, runId, start, 'blocked', reason);
-
-    return actionFailed(reason);
-  }
+  let countdownActive = false;
 
   try {
-    await perform(deps.tabs, sender.tabId, tail.action);
-  } catch (error) {
-    const reason = `${description}: ${String(error)}`;
+    for (const wait of tail.waits) {
+      await deps.record(
+        runId,
+        { steps: [runStep(deps.now(), 'info', describeAction(wait))] },
+        start,
+      );
+      await deps.sleep(wait.ms);
+    }
 
-    await end(deps, runId, start, 'failed', reason);
+    // A wait is long enough for the user to have switched the rule off.
+    if (tail.waits.length > 0) {
+      const stopped = await ruleAndSwitch(deps, rule.id);
 
-    return actionFailed(reason);
+      if (typeof stopped === 'string') {
+        await end(deps, runId, start, 'failed', stopped);
+
+        return actionFailed(stopped);
+      }
+    }
+
+    if (tail.action.kind === 'close-tab' && tail.action.showCountdown) {
+      const countdownMs = tail.action.countdownSeconds * 1000;
+
+      await deps.record(
+        runId,
+        {
+          steps: [
+            runStep(
+              deps.now(),
+              'info',
+              `countdown ${tail.action.countdownSeconds} s`,
+            ),
+          ],
+        },
+        start,
+      );
+      countdownActive = true;
+      deps.onCloseCountdown?.(sender.tabId, {
+        type: 'close-countdown',
+        id: runId,
+        ruleId: rule.id,
+        closeAt: deps.now() + countdownMs,
+      });
+      await deps.sleep(countdownMs);
+
+      // The countdown is long enough for the user to have switched the rule off.
+      const stopped = await ruleAndSwitch(deps, rule.id);
+
+      if (typeof stopped === 'string') {
+        await end(deps, runId, start, 'failed', stopped);
+
+        return actionFailed(stopped);
+      }
+    }
+
+    const description = describeAction(tail.action);
+    const unloadsIntoRule = tail.action.kind !== 'close-tab';
+
+    if (
+      unloadsIntoRule &&
+      !(await deps.guard.allow(sender.tabId, rule.id, deps.now()))
+    ) {
+      const reason = `${description}: stopped, the rule kept re-triggering on this tab`;
+
+      await end(deps, runId, start, 'blocked', reason);
+
+      return actionFailed(reason);
+    }
+
+    try {
+      await perform(deps.tabs, sender.tabId, tail.action);
+    } catch (error) {
+      const reason = `${description}: ${String(error)}`;
+
+      await end(deps, runId, start, 'failed', reason);
+
+      return actionFailed(reason);
+    }
+
+    await end(deps, runId, start, 'fired', description);
+
+    return ACTION_OK;
+  } finally {
+    if (countdownActive) {
+      deps.onCloseCountdown?.(sender.tabId, {
+        type: 'close-countdown',
+        id: runId,
+        ruleId: rule.id,
+        closeAt: null,
+      });
+    }
   }
-
-  await end(deps, runId, start, 'fired', description);
-
-  return ACTION_OK;
 }
 
 /** Steps a page reports about a run it is carrying out. */

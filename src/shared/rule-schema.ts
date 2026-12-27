@@ -22,6 +22,9 @@ import { compileRegExp, isValidUrlPattern } from './url-pattern';
 
 export const MAX_DELAY_MS = 600_000;
 export const MAX_WAIT_MS = 60_000;
+export const MIN_CLOSE_COUNTDOWN_SECONDS = 1;
+export const MAX_CLOSE_COUNTDOWN_SECONDS = 600;
+export const DEFAULT_CLOSE_COUNTDOWN_SECONDS = 3;
 
 const NON_EMPTY_STRING = pipe(string(), minLength(1, 'Must not be empty'));
 
@@ -98,7 +101,19 @@ const DOM_ACTION_SCHEMAS = [
  * so it ends the rule's action list.
  */
 const TAB_ACTION_SCHEMAS = [
-  object({ kind: literal('close-tab') }),
+  object({
+    kind: literal('close-tab'),
+    showCountdown: optional(boolean(), true),
+    countdownSeconds: optional(
+      pipe(
+        number(),
+        integer(),
+        minValue(MIN_CLOSE_COUNTDOWN_SECONDS),
+        maxValue(MAX_CLOSE_COUNTDOWN_SECONDS),
+      ),
+      DEFAULT_CLOSE_COUNTDOWN_SECONDS,
+    ),
+  }),
   object({ kind: literal('reload') }),
   object({
     kind: literal('navigate'),

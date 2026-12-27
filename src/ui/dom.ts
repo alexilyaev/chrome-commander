@@ -121,14 +121,14 @@ export function textArea(
 export function numberInput(
   value: number,
   onInput: (value: number) => void,
-  options: { min: number; max: number; label?: string },
+  options: { min: number; max: number; step?: number; label?: string },
 ): HTMLInputElement {
   const element = h('input', { class: 'input input-number' });
 
   element.type = 'number';
   element.min = String(options.min);
   element.max = String(options.max);
-  element.step = '100';
+  element.step = String(options.step ?? 100);
   element.value = String(value);
 
   if (options.label !== undefined) {

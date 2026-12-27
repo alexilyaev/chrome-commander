@@ -51,6 +51,11 @@ import { splitUrlPatterns } from '../../shared/url-pattern';
 import { FILTER_FROM_RULES, matchesFilter } from './rule-filter';
 import { formatRoute, parseRoute, type Route } from './route';
 import { reloadIfRebuilt } from './reload-on-rebuild';
+import {
+  readSidebarScroll,
+  RULES_SIDEBAR_SCROLL_KEY,
+  writeSidebarScroll,
+} from './sidebar-scroll';
 import { validateRule } from './validate-rule';
 import {
   askFileName,
@@ -126,8 +131,20 @@ let draft: Draft | null = null;
 let notice = '';
 /** What is typed into the rule list's filter box. */
 let filter = '';
+let ruleListScrollTop = readSidebarScroll(RULES_SIDEBAR_SCROLL_KEY) ?? 0;
 /** Activity entries whose steps are showing. */
 const expanded = new Set<string>();
+
+function saveRuleListScroll(
+  list: Element | null = app.querySelector('.rule-list'),
+): void {
+  if (!list || filter !== '') {
+    return;
+  }
+
+  ruleListScrollTop = list.scrollTop;
+  writeSidebarScroll(RULES_SIDEBAR_SCROLL_KEY, ruleListScrollTop);
+}
 
 function editing(rule: Rule, isNew: boolean): Draft {
   return {
@@ -156,8 +173,17 @@ function selectRule(rule: Rule): void {
     return;
   }
 
+  saveRuleListScroll();
   notice = '';
   draft = editing(rule, false);
+
+  if (view === 'rules' && updateRulesContent()) {
+    syncHash();
+    syncSelectedRuleItem();
+
+    return;
+  }
+
   render();
 }
 
@@ -583,6 +609,7 @@ function ruleListItem(rule: Rule): HTMLElement {
         tabindex: '0',
         role: 'button',
         'aria-current': String(selected),
+        'data-rule-id': rule.id,
       },
     },
     [
@@ -648,6 +675,14 @@ function sidebar(): HTMLElement {
   const list = h('ul', { class: 'rule-list' }, ruleListItems());
   const enabled = rules.filter((rule) => rule.enabled).length;
 
+  list.addEventListener(
+    'scroll',
+    () => {
+      saveRuleListScroll(list);
+    },
+    { passive: true },
+  );
+
   return h('aside', { class: 'sidebar' }, [
     h('div', { class: 'sidebar-head' }, [
       h('h2', { text: 'Rules' }),
@@ -686,7 +721,7 @@ function sidebar(): HTMLElement {
   ]);
 }
 
-function rulesView(): Child[] {
+function rulesContentChildren(): Child[] {
   const editor = draft
     ? renderRuleEditor(draft, {
         onChange: () => {
@@ -698,7 +733,10 @@ function rulesView(): Child[] {
         },
         onRestructure: () => {
           refreshDirty();
-          render();
+
+          if (!updateRulesContent()) {
+            render();
+          }
         },
         onSave: () => void saveDraft(),
         onDelete: () => void deleteDraft(),
@@ -715,24 +753,54 @@ function rulesView(): Child[] {
           : 'Select a rule to edit it, or create a new one.',
       ]);
 
+  return [
+    notice === ''
+      ? null
+      : h('div', {
+          class: 'notice',
+          text: notice,
+          attrs: { role: 'status' },
+        }),
+    editor,
+  ];
+}
+
+function updateRulesContent(): boolean {
+  const content = app.querySelector(':scope > .content');
+
+  if (!content) {
+    return false;
+  }
+
+  content.replaceChildren(
+    ...rulesContentChildren().filter(
+      (child) => child !== null && child !== false && child !== undefined,
+    ),
+  );
+
+  return true;
+}
+
+function syncSelectedRuleItem(): void {
+  const selectedId = draft?.rule.id;
+
+  for (const item of app.querySelectorAll('.rule-item')) {
+    const selected =
+      selectedId !== undefined &&
+      item.getAttribute('data-rule-id') === selectedId;
+
+    item.classList.toggle('is-selected', selected);
+    item.setAttribute('aria-current', String(selected));
+  }
+}
+
+function rulesView(): Child[] {
   // A filter that has nothing left to narrow would only hide rules.
   if (rules.length < FILTER_FROM_RULES) {
     filter = '';
   }
 
-  return [
-    sidebar(),
-    h('div', { class: 'content' }, [
-      notice === ''
-        ? null
-        : h('div', {
-            class: 'notice',
-            text: notice,
-            attrs: { role: 'status' },
-          }),
-      editor,
-    ]),
-  ];
+  return [sidebar(), h('div', { class: 'content' }, rulesContentChildren())];
 }
 
 function renderChrome(): void {
@@ -806,6 +874,7 @@ function syncHash(): void {
 }
 
 function render(): void {
+  saveRuleListScroll();
   syncHash();
   renderChrome();
   renderSync();
@@ -845,6 +914,14 @@ function render(): void {
       (child) => child !== null && child !== false && child !== undefined,
     ),
   );
+
+  if (view === 'rules' && filter === '' && ruleListScrollTop > 0) {
+    const ruleList = app.querySelector('.rule-list');
+
+    if (ruleList) {
+      ruleList.scrollTop = ruleListScrollTop;
+    }
+  }
 }
 
 async function load(): Promise<void> {
@@ -929,6 +1006,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('hashchange', openFromHash);
+window.addEventListener('pagehide', () => {
+  saveRuleListScroll();
+});
 window.addEventListener('beforeunload', (event) => {
   if (draft?.dirty || scriptsView.dirty()) {
     event.preventDefault();

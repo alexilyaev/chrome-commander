@@ -179,15 +179,15 @@ The **Run** setting decides when the conditions are checked.
 
 Actions run in order and stop at the first one that fails.
 
-| Action          | What it does                                                    |
-| --------------- | --------------------------------------------------------------- |
-| Close the tab   | Closes the tab.                                                 |
-| Click element   | Clicks the first element matching the selector.                 |
-| Fill input      | Sets the value of the first matching input, textarea or select. |
-| Remove element  | Removes every element matching the selector.                    |
-| Wait            | Pauses before the next action.                                  |
-| Go to URL       | Sends the tab to an http(s) URL.                                |
-| Reload the page | Reloads the tab.                                                |
+| Action          | What it does                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Close the tab   | Closes the tab. Can show a countdown of seconds before closing (3 seconds by default), independent of delays or waits. |
+| Click element   | Clicks the first element matching the selector.                                                                        |
+| Fill input      | Sets the value of the first matching input, textarea or select.                                                        |
+| Remove element  | Removes every element matching the selector.                                                                           |
+| Wait            | Pauses before the next action.                                                                                         |
+| Go to URL       | Sends the tab to an http(s) URL.                                                                                       |
+| Reload the page | Reloads the tab.                                                                                                       |
 
 _Close the tab_, _Go to URL_ and _Reload the page_ leave the page, so each must
 be the last action of its rule.

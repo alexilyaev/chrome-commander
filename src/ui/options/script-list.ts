@@ -1,6 +1,11 @@
 import type { Script } from '../../shared/scripts';
 import { button, h, textInput } from '../dom';
 import { formatRoute } from './route';
+import {
+  readSidebarScroll,
+  SCRIPTS_SIDEBAR_SCROLL_KEY,
+  writeSidebarScroll,
+} from './sidebar-scroll';
 
 export interface ScriptItem extends Script {
   unsaved?: boolean;
@@ -78,6 +83,20 @@ export function createScriptList(onNew: () => void, bulkActions: HTMLElement) {
   const links = new Map<string, { link: HTMLAnchorElement; text: string }>();
   let selected: HTMLAnchorElement | undefined;
   let enabled = 0;
+  let pendingRestore = readSidebarScroll(SCRIPTS_SIDEBAR_SCROLL_KEY);
+  let restoredScroll = false;
+
+  function saveScroll(): void {
+    if (!list.isConnected || search.value.trim() !== '') {
+      return;
+    }
+
+    writeSidebarScroll(SCRIPTS_SIDEBAR_SCROLL_KEY, list.scrollTop);
+  }
+
+  list.addEventListener('scroll', saveScroll, { passive: true });
+  list.addEventListener('click', saveScroll);
+  window.addEventListener('pagehide', saveScroll);
 
   function filter(): void {
     const query = search.value.trim().toLowerCase();
@@ -129,7 +148,13 @@ export function createScriptList(onNew: () => void, bulkActions: HTMLElement) {
     paused: boolean,
   ): void {
     const focus = document.activeElement;
-    const scroll = list.scrollTop;
+    const restored =
+      pendingRestore !== null &&
+      scripts.length > 0 &&
+      search.value.trim() === ''
+        ? pendingRestore
+        : null;
+    const scroll = restored ?? list.scrollTop;
 
     links.clear();
     enabled = scripts.filter((script) => script.enabled).length;
@@ -155,6 +180,11 @@ export function createScriptList(onNew: () => void, bulkActions: HTMLElement) {
     list.replaceChildren(...nodes, empty);
     filter();
     list.scrollTop = scroll;
+
+    if (restored !== null) {
+      pendingRestore = null;
+      restoredScroll = true;
+    }
 
     if (focus instanceof HTMLAnchorElement) {
       nodes
@@ -214,6 +244,13 @@ export function createScriptList(onNew: () => void, bulkActions: HTMLElement) {
     element,
     update,
     select,
+    consumeRestoredScroll() {
+      const restored = restoredScroll;
+
+      restoredScroll = false;
+
+      return restored;
+    },
     markEdited(name: string, dirty: boolean) {
       links.get(name)?.link.classList.toggle('is-dirty', dirty);
     },

@@ -4,9 +4,12 @@ import {
   type Condition,
   conditionGroups,
   type ConditionJoin,
+  DEFAULT_CLOSE_COUNTDOWN_SECONDS,
+  MAX_CLOSE_COUNTDOWN_SECONDS,
   MAX_DELAY_MS,
   MAX_RUNS_PER_PAGE,
   MAX_WAIT_MS,
+  MIN_CLOSE_COUNTDOWN_SECONDS,
   type LoadMoment,
   type Rule,
   type Trigger,
@@ -91,6 +94,14 @@ const ACTION_KINDS: readonly (readonly [Action['kind'], string])[] = [
   ['wait', 'Wait'],
   ['navigate', 'Go to URL'],
   ['reload', 'Reload the page'],
+];
+
+const CLOSE_TAB_COUNTDOWN_CHOICES: readonly (readonly [
+  'show' | 'hide',
+  string,
+])[] = [
+  ['show', 'Show countdown'],
+  ['hide', 'No countdown'],
 ];
 
 const TRIGGER_CHOICES: readonly (readonly [Trigger, string])[] = [
@@ -203,7 +214,7 @@ function conditionFields(condition: Condition, onChange: () => void): Child[] {
   }
 }
 
-function actionFields(action: Action, onChange: () => void): Child[] {
+function actionFields(action: Action, callbacks: RuleEditorCallbacks): Child[] {
   switch (action.kind) {
     case 'click':
     case 'remove':
@@ -212,7 +223,7 @@ function actionFields(action: Action, onChange: () => void): Child[] {
           action.selector,
           (value) => {
             action.selector = value;
-            onChange();
+            callbacks.onChange();
           },
           'CSS selector, e.g. button.accept',
           'CSS selector',
@@ -224,7 +235,7 @@ function actionFields(action: Action, onChange: () => void): Child[] {
           action.selector,
           (value) => {
             action.selector = value;
-            onChange();
+            callbacks.onChange();
           },
           'CSS selector, e.g. input[name=q]',
           'CSS selector',
@@ -233,7 +244,7 @@ function actionFields(action: Action, onChange: () => void): Child[] {
           action.value,
           (value) => {
             action.value = value;
-            onChange();
+            callbacks.onChange();
           },
           {
             placeholder: 'Value',
@@ -248,7 +259,7 @@ function actionFields(action: Action, onChange: () => void): Child[] {
           action.url,
           (value) => {
             action.url = value;
-            onChange();
+            callbacks.onChange();
           },
           'https://example.com/',
           'URL to open',
@@ -260,13 +271,53 @@ function actionFields(action: Action, onChange: () => void): Child[] {
           action.ms,
           (value) => {
             action.ms = value;
-            onChange();
+            callbacks.onChange();
           },
           { min: 0, max: MAX_WAIT_MS, label: 'Milliseconds to wait' },
         ),
         h('span', { class: 'muted', text: 'ms' }),
       ];
     case 'close-tab':
+      return [
+        select(
+          CLOSE_TAB_COUNTDOWN_CHOICES,
+          action.showCountdown ? 'show' : 'hide',
+          (value) => {
+            action.showCountdown = value === 'show';
+
+            if (
+              !action.showCountdown &&
+              (!Number.isInteger(action.countdownSeconds) ||
+                action.countdownSeconds < MIN_CLOSE_COUNTDOWN_SECONDS ||
+                action.countdownSeconds > MAX_CLOSE_COUNTDOWN_SECONDS)
+            ) {
+              action.countdownSeconds = DEFAULT_CLOSE_COUNTDOWN_SECONDS;
+            }
+
+            callbacks.onRestructure();
+          },
+          'Close tab countdown',
+        ),
+        ...(action.showCountdown
+          ? [
+              numberInput(
+                action.countdownSeconds,
+                (value) => {
+                  action.countdownSeconds = value;
+                  callbacks.onChange();
+                },
+                {
+                  min: MIN_CLOSE_COUNTDOWN_SECONDS,
+                  max: MAX_CLOSE_COUNTDOWN_SECONDS,
+                  step: 1,
+                  label: 'Seconds to count down',
+                },
+              ),
+              h('span', { class: 'muted', text: 's' }),
+            ]
+          : []),
+        h('span', { class: 'grow' }),
+      ];
     case 'reload':
       return [h('span', { class: 'grow' })];
   }
@@ -519,7 +570,7 @@ function actionRow(
       },
       'Action type',
     ),
-    ...actionFields(action, callbacks.onChange),
+    ...actionFields(action, callbacks),
     iconButton(
       '↑',
       'Move up',

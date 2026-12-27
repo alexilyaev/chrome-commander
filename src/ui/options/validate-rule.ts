@@ -4,6 +4,8 @@ import {
   type Action,
   type Condition,
   isTabAction,
+  MAX_CLOSE_COUNTDOWN_SECONDS,
+  MIN_CLOSE_COUNTDOWN_SECONDS,
   RULE_SCHEMA,
   type Rule,
 } from '../../shared/rule-schema';
@@ -83,8 +85,16 @@ function actionProblems(
           ? null
           : `${label}: enter a full http(s) URL.`,
       ];
-    case 'wait':
     case 'close-tab':
+      return action.showCountdown &&
+        (!Number.isInteger(action.countdownSeconds) ||
+          action.countdownSeconds < MIN_CLOSE_COUNTDOWN_SECONDS ||
+          action.countdownSeconds > MAX_CLOSE_COUNTDOWN_SECONDS)
+        ? [
+            `${label}: enter a countdown between ${MIN_CLOSE_COUNTDOWN_SECONDS} and ${MAX_CLOSE_COUNTDOWN_SECONDS} seconds.`,
+          ]
+        : [];
+    case 'wait':
     case 'reload':
       return [];
   }

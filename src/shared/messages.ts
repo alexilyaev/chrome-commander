@@ -7,6 +7,7 @@ import {
   maxLength,
   minLength,
   minValue,
+  nullable,
   number,
   object,
   optional,
@@ -49,11 +50,22 @@ export const ACTION_RESULT_SCHEMA = object({
   error: optional(string(), ''),
 });
 
+/** Service worker → content script: show or clear a close-tab countdown. */
+export const CLOSE_COUNTDOWN_MESSAGE_SCHEMA = object({
+  type: literal('close-countdown'),
+  id: RUN_ID,
+  ruleId: string(),
+  closeAt: nullable(number()),
+});
+
 export type Message = InferOutput<typeof MESSAGE_SCHEMA>;
 export type TabActionMessage = Extract<Message, { type: 'tab-action' }>;
 export type RunLogMessage = Extract<Message, { type: 'run-log' }>;
 export type RunEnding = NonNullable<RunLogMessage['outcome']>;
 export type ActionResult = InferOutput<typeof ACTION_RESULT_SCHEMA>;
+export type CloseCountdownMessage = InferOutput<
+  typeof CLOSE_COUNTDOWN_MESSAGE_SCHEMA
+>;
 
 export const ACTION_OK: ActionResult = { ok: true, error: '' };
 

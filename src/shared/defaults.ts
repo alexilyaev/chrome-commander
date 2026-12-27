@@ -4,6 +4,7 @@ import {
   type Condition,
   type ConditionJoin,
   DEFAULT_CHECK_MS,
+  DEFAULT_CLOSE_COUNTDOWN_SECONDS,
   type Rule,
 } from './rule-schema';
 
@@ -30,6 +31,11 @@ export function createCondition(
 export function createAction(kind: Action['kind']): Action {
   switch (kind) {
     case 'close-tab':
+      return {
+        kind,
+        showCountdown: true,
+        countdownSeconds: DEFAULT_CLOSE_COUNTDOWN_SECONDS,
+      };
     case 'reload':
       return { kind };
     case 'navigate':
@@ -76,7 +82,7 @@ export function createExampleRule(): Rule {
         join: 'and',
       },
     ],
-    actions: [{ kind: 'close-tab' }],
+    actions: [createAction('close-tab')],
     delayMs: 1500,
     trigger: 'match',
     loadAt: 'dom-ready',

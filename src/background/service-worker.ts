@@ -1,7 +1,11 @@
 import { safeParse } from 'valibot';
 import { createExampleRule } from '../shared/defaults';
 import { syncWithFile } from '../shared/file-sync';
-import { type ActionResult, MESSAGE_SCHEMA } from '../shared/messages';
+import {
+  type ActionResult,
+  type CloseCountdownMessage,
+  MESSAGE_SCHEMA,
+} from '../shared/messages';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
@@ -63,6 +67,56 @@ async function sleep(ms: number): Promise<void> {
   }
 }
 
+/** Active close-tab countdowns per tab, re-pushed after navigation. */
+const activeCountdowns = new Map<number, Map<string, CloseCountdownMessage>>();
+const COUNTDOWN_RETRY_MS = 100;
+
+function sendTabCountdown(
+  tabId: number,
+  message: CloseCountdownMessage,
+  retry = false,
+): void {
+  void chrome.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => {
+    if (!retry) {
+      return;
+    }
+
+    setTimeout(() => {
+      const current = activeCountdowns.get(tabId)?.get(message.id);
+
+      if (current) {
+        sendTabCountdown(tabId, current);
+      }
+    }, COUNTDOWN_RETRY_MS);
+  });
+}
+
+function handleCloseCountdown(
+  tabId: number,
+  message: CloseCountdownMessage,
+): void {
+  if (message.closeAt === null) {
+    const forTab = activeCountdowns.get(tabId);
+
+    forTab?.delete(message.id);
+
+    if (forTab?.size === 0) {
+      activeCountdowns.delete(tabId);
+    }
+  } else {
+    let forTab = activeCountdowns.get(tabId);
+
+    if (!forTab) {
+      forTab = new Map();
+      activeCountdowns.set(tabId, forTab);
+    }
+
+    forTab.set(message.id, message);
+  }
+
+  sendTabCountdown(tabId, message, message.closeAt !== null);
+}
+
 const deps: HandlerDeps = {
   store,
   tabs: {
@@ -74,6 +128,7 @@ const deps: HandlerDeps = {
   now: () => Date.now(),
   sleep,
   record: activityLog.record,
+  onCloseCountdown: handleCloseCountdown,
 };
 
 async function seedOnFirstInstall(): Promise<void> {
@@ -140,10 +195,23 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
   }
 });
 chrome.tabs.onActivated.addListener(checkFile);
-chrome.tabs.onUpdated.addListener((_tabId, change) => {
+chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'loading') {
     checkFile();
   }
+
+  if (change.status === 'loading' || change.status === 'complete') {
+    const forTab = activeCountdowns.get(tabId);
+
+    if (forTab) {
+      for (const message of forTab.values()) {
+        sendTabCountdown(tabId, message, change.status === 'loading');
+      }
+    }
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  activeCountdowns.delete(tabId);
 });
 
 chrome.runtime.onMessage.addListener(

@@ -17,6 +17,7 @@ import {
 import { join } from 'node:path';
 import {
   array,
+  boolean,
   type InferOutput,
   number,
   object,
@@ -45,6 +46,8 @@ setDefaultTimeout(40_000);
 
 const PAGES: Record<string, string> = {
   '/close-me': '<h1>Sign-in complete</h1><p>You can close this tab now.</p>',
+  '/close-me-csp':
+    '<h1>Sign-in complete</h1><p>You can close this tab now.</p>',
   '/keep': '<h1>Still working</h1>',
   '/outside': '<p>You can close this tab now.</p>',
   '/late': `<h1>Working</h1>
@@ -149,6 +152,7 @@ function closeOnText(path: string, overrides: Partial<RuleInput> = {}): Rule {
         negate: false,
       },
     ],
+    actions: [{ kind: 'close-tab', showCountdown: false }],
     ...overrides,
   });
 }
@@ -164,7 +168,13 @@ beforeAll(async () => {
       return body === undefined
         ? new Response('Not found', { status: 404 })
         : new Response(`<!doctype html><title>${pathname}</title>${body}`, {
-            headers: { 'content-type': 'text/html' },
+            headers: {
+              'content-type': 'text/html',
+              ...(pathname === '/close-me-csp' && {
+                'content-security-policy':
+                  "default-src 'none'; style-src 'none'",
+              }),
+            },
           });
     },
   });
@@ -361,6 +371,167 @@ describe('closing tabs', () => {
     expect(await closes(tab)).toBe(true);
   });
 
+  test('shows a 3s countdown by default (even under strict CSP), independent of delayMs and Wait, and skips it when turned off', async () => {
+    await seed([
+      closeOnText('/close-me-csp', {
+        actions: [{ kind: 'close-tab' }],
+      }),
+    ]);
+
+    const tab = await browser.open(`${base}/close-me-csp`);
+    let initialText = '';
+    let hostPosition = '';
+
+    const shown = await waitFor(async () => {
+      const probe = await browser
+        .evaluate(
+          tab,
+          `(() => {
+            const host = document.querySelector('chrome-commander-countdown');
+            const label = host?.shadowRoot?.querySelector('.label')?.textContent ?? '';
+            const position = host ? getComputedStyle(host).position : '';
+
+            return JSON.stringify({ label, position });
+          })()`,
+        )
+        .catch(() => '');
+
+      if (probe === '') {
+        return false;
+      }
+
+      const parsed = parse(
+        object({ label: string(), position: string() }),
+        JSON.parse(parse(string(), probe)),
+      );
+
+      initialText = parsed.label;
+      hostPosition = parsed.position;
+
+      return /^Closing tab in [1-3]s$/.test(initialText);
+    }, CLOSE_TIMEOUT_MS);
+
+    expect(shown).toBe(true);
+    expect(hostPosition).toBe('fixed');
+    expect(await closes(tab)).toBe(true);
+
+    const [defaultEntry] = await settledActivity();
+
+    expect(defaultEntry?.steps.map((step) => step.text)).toEqual([
+      'Conditions met: page contains "you can close this tab"',
+      'countdown 3 s',
+      'close the tab',
+    ]);
+
+    // Preceding Wait runs before the independent close countdown begins.
+    await seed([
+      closeOnText('/close-me', {
+        actions: [
+          { kind: 'wait', ms: 1000 },
+          { kind: 'close-tab', showCountdown: true, countdownSeconds: 2 },
+        ],
+      }),
+    ]);
+
+    const waited = await browser.open(`${base}/close-me`);
+
+    await Bun.sleep(400);
+    const duringWait = await browser
+      .evaluate(
+        waited,
+        `document.querySelector('chrome-commander-countdown') !== null`,
+      )
+      .catch(() => false);
+
+    expect(duringWait).toBe(false);
+
+    const afterWait = await waitFor(async () => {
+      const label = await browser
+        .evaluate(
+          waited,
+          `document.querySelector('chrome-commander-countdown')?.shadowRoot?.querySelector('.label')?.textContent ?? ''`,
+        )
+        .catch(() => '');
+
+      return /^Closing tab in [12]s$/.test(String(label));
+    }, CLOSE_TIMEOUT_MS);
+
+    expect(afterWait).toBe(true);
+    expect(await closes(waited)).toBe(true);
+
+    const [waitedEntry] = await settledActivity();
+
+    expect(waitedEntry?.steps.map((step) => step.text)).toEqual([
+      'Conditions met: page contains "you can close this tab"',
+      'wait 1000 ms',
+      'countdown 2 s',
+      'close the tab',
+    ]);
+
+    // When turned off, delayMs still applies with no countdown overlay.
+    await seed([
+      closeOnText('/close-me', {
+        delayMs: 1200,
+        actions: [{ kind: 'close-tab', showCountdown: false }],
+      }),
+    ]);
+
+    const quiet = await browser.open(`${base}/close-me`);
+
+    await Bun.sleep(500);
+    const hasOverlay = await browser
+      .evaluate(
+        quiet,
+        `document.querySelector('chrome-commander-countdown') !== null`,
+      )
+      .catch(() => false);
+
+    expect(hasOverlay).toBe(false);
+    expect(await closes(quiet)).toBe(true);
+  });
+
+  test('shows the close countdown after a click navigates to another page, without a Wait step', async () => {
+    await seed([
+      makeRule({
+        urlPattern: `${base}/submit`,
+        conditions: [{ kind: 'selector', selector: '#confirm', negate: false }],
+        actions: [
+          { kind: 'click', selector: '#confirm' },
+          { kind: 'close-tab', showCountdown: true, countdownSeconds: 2 },
+        ],
+      }),
+    ]);
+
+    const tab = await browser.open(`${base}/submit`);
+    const shownOnTarget = await waitFor(async () => {
+      const state = await browser
+        .evaluate(
+          tab,
+          `JSON.stringify({
+            path: location.pathname,
+            label: document.querySelector('chrome-commander-countdown')?.shadowRoot?.querySelector('.label')?.textContent ?? '',
+          })`,
+        )
+        .catch(() => '');
+
+      if (state === '') {
+        return false;
+      }
+
+      const parsed = parse(
+        object({ path: string(), label: string() }),
+        JSON.parse(parse(string(), state)),
+      );
+
+      return (
+        parsed.path === '/keep' && /^Closing tab in [12]s$/.test(parsed.label)
+      );
+    }, CLOSE_TIMEOUT_MS);
+
+    expect(shownOnTarget).toBe(true);
+    expect(await closes(tab)).toBe(true);
+  });
+
   test('follows a single-page app to a matching URL', async () => {
     await seed([makeRule({ urlPattern: `${base}/spa/done`, conditions: [] })]);
 
@@ -437,7 +608,7 @@ describe('page actions', () => {
         actions: [
           { kind: 'click', selector: '#confirm' },
           { kind: 'wait', ms: 500 },
-          { kind: 'close-tab' },
+          { kind: 'close-tab', showCountdown: false },
         ],
       }),
     ]);
@@ -629,6 +800,22 @@ describe('extension pages', () => {
         set('Rule name', 'Made in the UI');
         set('URL patterns', 'https://ui.test/*\\nhttps://ui-two.test/*');
         set('Text to find', 'hello');
+        const countdownSelect = document.querySelector('select[aria-label="Close tab countdown"]');
+        const secondsInput = document.querySelector('input[aria-label="Seconds to count down"]');
+        const defaultCountdown = countdownSelect?.value ?? '';
+        const defaultSeconds = secondsInput?.value ?? '';
+
+        set('Seconds to count down', '5');
+        save();
+        await settle();
+
+        const afterCustomSeconds = await chrome.storage.local.get('rules');
+        const savedWithCountdown = afterCustomSeconds.rules.at(-1)?.actions[0];
+
+        const selectAfterSave = document.querySelector('select[aria-label="Close tab countdown"]');
+        selectAfterSave.value = 'hide';
+        selectAfterSave.dispatchEvent(new Event('change', { bubbles: true }));
+        const secondsHidden = document.querySelector('input[aria-label="Seconds to count down"]') === null;
         save();
         await settle();
 
@@ -636,6 +823,11 @@ describe('extension pages', () => {
 
         return JSON.stringify({
           problems,
+          defaultCountdown,
+          defaultSeconds,
+          savedWithCountdown,
+          secondsHidden,
+          savedShowCountdown: stored.rules.at(-1)?.actions[0]?.showCountdown,
           names: stored.rules.map((rule) => rule.name),
           listed: document.querySelectorAll('.rule-item').length,
           stillInvalid: document.querySelectorAll('.problems li').length,
@@ -648,6 +840,15 @@ describe('extension pages', () => {
         'Enter a URL pattern.',
         'Condition 1: enter the text to find.',
       ],
+      defaultCountdown: 'show',
+      defaultSeconds: '3',
+      savedWithCountdown: {
+        kind: 'close-tab',
+        showCountdown: true,
+        countdownSeconds: 5,
+      },
+      secondsHidden: true,
+      savedShowCountdown: false,
       names: ['Close finished tabs', 'Accept cookies', 'Made in the UI'],
       listed: 3,
       stillInvalid: 0,
@@ -1037,6 +1238,109 @@ describe('extension pages', () => {
       focused: true,
       cleared: 6,
     });
+  });
+
+  test('clicking a rule in the sidebar keeps the sidebar scroll position', async () => {
+    const many = Array.from({ length: 18 }, (_unused, index) =>
+      makeRule({
+        id: `scroll-rule-${index + 1}`,
+        name: `Scroll rule ${index + 1}`,
+      }),
+    );
+
+    await seed(many);
+    await waitFor(
+      async () =>
+        (await browser.evaluate(
+          control,
+          `document.querySelectorAll('.rule-item').length`,
+        )) === many.length,
+      CLOSE_TIMEOUT_MS,
+    );
+
+    const result = await browser.evaluate(
+      control,
+      `(async () => {
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+        const list = document.querySelector('.rule-list');
+
+        list.scrollTop = 300;
+        const before = list.scrollTop;
+        const items = [...document.querySelectorAll('.rule-item')];
+        const target = items[14];
+
+        target.click();
+        const sameList = document.querySelector('.rule-list') === list;
+        const afterClick = list.scrollTop;
+        const editorName = document.querySelector('[aria-label="Rule name"]')?.value ?? '';
+        const selectedIds = [...document.querySelectorAll('.rule-item.is-selected')].map((item) => item.dataset.ruleId);
+
+        target.querySelector('.switch input').click();
+        await settle();
+        const afterToggle = document.querySelector('.rule-list')?.scrollTop ?? -1;
+
+        return JSON.stringify({
+          before,
+          sameList,
+          afterClick,
+          editorName,
+          selectedIds,
+          afterToggle,
+        });
+      })()`,
+    );
+
+    const parsed = parse(
+      object({
+        before: number(),
+        sameList: boolean(),
+        afterClick: number(),
+        editorName: string(),
+        selectedIds: array(string()),
+        afterToggle: number(),
+      }),
+      JSON.parse(parse(string(), result)),
+    );
+
+    expect(parsed.before).toBeGreaterThan(0);
+    expect(parsed.sameList).toBe(true);
+    expect(parsed.afterClick).toBe(parsed.before);
+    expect(parsed.editorName).toBe('Scroll rule 15');
+    expect(parsed.selectedIds).toEqual(['scroll-rule-15']);
+    expect(parsed.afterToggle).toBe(parsed.before);
+
+    // Reloading the page returns the sidebar to the exact same scroll position.
+    await browser.evaluate(control, 'window.stale = true; location.reload()');
+
+    const reloaded = await waitFor(async () => {
+      const state = await browser
+        .evaluate(
+          control,
+          `window.stale ? '' : JSON.stringify({
+            count: document.querySelectorAll('.rule-item').length,
+            scrollTop: document.querySelector('.rule-list')?.scrollTop ?? -1,
+            selected: document.querySelector('.rule-item.is-selected')?.dataset.ruleId ?? '',
+          })`,
+        )
+        .catch(() => '');
+
+      if (state === '') {
+        return false;
+      }
+
+      const after = parse(
+        object({ count: number(), scrollTop: number(), selected: string() }),
+        JSON.parse(parse(string(), state)),
+      );
+
+      return (
+        after.count === many.length &&
+        after.selected === 'scroll-rule-15' &&
+        after.scrollTop === parsed.before
+      );
+    }, CLOSE_TIMEOUT_MS);
+
+    expect(reloaded).toBe(true);
   });
 
   test('an activity row opens to show the steps of its run', async () => {
@@ -1805,6 +2109,33 @@ describe('user scripts', () => {
       await until(
         tab,
         `location.hash==="#script=file-0.ts" && ${selected}==="file-0.ts"`,
+      );
+
+      // Scrolling the Scripts sidebar, selecting a visible item, and reloading
+      // restores the exact sidebar scroll position.
+      const beforeScriptScroll = parse(
+        number(),
+        await evaluate(`(() => {
+          const list = document.querySelector('.script-list');
+          list.scrollTop = 600;
+          const top = list.scrollTop;
+          const box = list.getBoundingClientRect();
+          const mid = [...list.querySelectorAll('.script-link')].find((link) => {
+            const rect = link.getBoundingClientRect();
+            return rect.top >= box.top && rect.bottom <= box.bottom;
+          });
+          mid.click();
+          return list.scrollTop;
+        })()`),
+      );
+
+      expect(beforeScriptScroll).toBeGreaterThan(0);
+      await evaluate('window.stale = true; location.reload()').catch(
+        () => undefined,
+      );
+      await until(
+        tab,
+        `!window.stale && document.querySelectorAll('.script-link').length > 10 && document.querySelector('.script-list')?.scrollTop === ${beforeScriptScroll}`,
       );
     } finally {
       await evaluate('chrome.storage.local.remove("scripts")');

@@ -217,6 +217,15 @@ The service worker (`src/background/tab-actions.ts`):
 A message never carries a URL or an action. It names a rule, a run and a
 position, and the service worker reads the rest from storage.
 
+When a `close-tab` action has `showCountdown` enabled (the default, 3 seconds),
+the service worker logs a `countdown N s` step, pushes a `close-countdown`
+message to the tab (and re-pushes on `tabs.onUpdated` if an earlier action
+navigated the tab away), waits for `countdownSeconds`, re-checks the rule and
+master switch, and then closes the tab. The countdown belongs strictly to the
+`close-tab` action itself, independent of `delayMs` or preceding `wait` actions.
+The content script renders it in a Shadow DOM (`src/content/countdown.ts`) on
+`documentElement`.
+
 ## The activity log
 
 One entry per run, keyed by a run id the content script generates

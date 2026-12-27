@@ -11,6 +11,7 @@ import {
   type HandlerDeps,
   type Sender,
 } from '../src/background/tab-actions';
+import type { CloseCountdownMessage } from '../src/shared/messages';
 import type { Rule } from '../src/shared/rule-schema';
 import {
   type ActivityEntry,
@@ -36,6 +37,7 @@ interface Harness {
   deps: HandlerDeps;
   calls: string[];
   slept: number[];
+  countdowns: { tabId: number; message: CloseCountdownMessage }[];
   activity: () => Promise<ActivityEntry[]>;
   setNow: (now: number) => void;
 }
@@ -43,12 +45,14 @@ interface Harness {
 function setup(rules: Rule[], enabled = true): Harness {
   const calls: string[] = [];
   const slept: number[] = [];
+  const countdowns: Harness['countdowns'] = [];
   const logStore = createMemoryStore();
   let now = 1000;
 
   return {
     calls,
     slept,
+    countdowns,
     activity: () => loadActivity(logStore),
     setNow: (next) => {
       now = next;
@@ -76,6 +80,9 @@ function setup(rules: Rule[], enabled = true): Harness {
         now += ms;
       },
       record: createActivityLog(logStore).record,
+      onCloseCountdown: (tabId, message) => {
+        countdowns.push({ tabId, message });
+      },
     },
   };
 }
@@ -99,15 +106,36 @@ function step(at: number, status: RunStep['status'], text: string): RunStep {
 }
 
 describe('handleTabAction', () => {
-  test('closes the sender tab and logs it', async () => {
-    const { deps, calls, activity } = setup([makeRule()]);
+  test('closes the sender tab after the default 3 s countdown and logs it', async () => {
+    const { deps, calls, slept, countdowns, activity } = setup([makeRule()]);
     const message = tabAction();
 
     expect(await handleTabAction(deps, message, SENDER)).toEqual({
       ok: true,
       error: '',
     });
+    expect(slept).toEqual([3000]);
     expect(calls).toEqual(['remove 7']);
+    expect(countdowns).toEqual([
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: message.runId,
+          ruleId: 'rule-1',
+          closeAt: 4000,
+        },
+      },
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: message.runId,
+          ruleId: 'rule-1',
+          closeAt: null,
+        },
+      },
+    ]);
     expect(await activity()).toEqual([
       {
         at: 1000,
@@ -117,7 +145,10 @@ describe('handleTabAction', () => {
         outcome: 'fired',
         detail: '',
         runId: message.runId,
-        steps: [step(1000, 'ok', 'close the tab')],
+        steps: [
+          step(1000, 'info', 'countdown 3 s'),
+          step(4000, 'ok', 'close the tab'),
+        ],
       },
     ]);
   });
@@ -128,10 +159,10 @@ describe('handleTabAction', () => {
         { kind: 'click', selector: '#confirm' },
         { kind: 'wait', ms: 500 },
         { kind: 'wait', ms: 250 },
-        { kind: 'close-tab' },
+        { kind: 'close-tab', showCountdown: false },
       ],
     });
-    const { deps, calls, slept, activity } = setup([rule]);
+    const { deps, calls, slept, countdowns, activity } = setup([rule]);
 
     // The click has already sent the tab to a page the rule does not target.
     const result = await handleTabAction(deps, tabAction(1), {
@@ -141,6 +172,7 @@ describe('handleTabAction', () => {
 
     expect(result.ok).toBe(true);
     expect(slept).toEqual([500, 250]);
+    expect(countdowns).toEqual([]);
     expect(calls).toEqual(['remove 7']);
     expect((await activity())[0]).toMatchObject({
       url: 'https://example.com/page',
@@ -153,21 +185,112 @@ describe('handleTabAction', () => {
     });
   });
 
-  test('does not act if the rule is switched off during the wait', async () => {
+  test('runs preceding waits before starting the independent close countdown', async () => {
     const rule = makeRule({
+      actions: [
+        { kind: 'wait', ms: 1000 },
+        { kind: 'close-tab', showCountdown: true, countdownSeconds: 5 },
+      ],
+    });
+    const { deps, calls, slept, countdowns, activity } = setup([rule]);
+    const message = tabAction();
+
+    expect((await handleTabAction(deps, message, SENDER)).ok).toBe(true);
+    expect(slept).toEqual([1000, 5000]);
+    expect(calls).toEqual(['remove 7']);
+    // Countdown starts at t = 2000 (after the 1000 ms wait), not at t = 1000.
+    expect(countdowns).toEqual([
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: message.runId,
+          ruleId: 'rule-1',
+          closeAt: 7000,
+        },
+      },
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: message.runId,
+          ruleId: 'rule-1',
+          closeAt: null,
+        },
+      },
+    ]);
+    expect((await activity())[0]).toMatchObject({
+      outcome: 'fired',
+      steps: [
+        step(1000, 'info', 'wait 1000 ms'),
+        step(2000, 'info', 'countdown 5 s'),
+        step(7000, 'ok', 'close the tab'),
+      ],
+    });
+  });
+
+  test('does not act if the rule is switched off during the wait or countdown', async () => {
+    const duringWait = makeRule({
       actions: [{ kind: 'wait', ms: 500 }, { kind: 'close-tab' }],
     });
-    const { deps, calls, activity } = setup([rule]);
+    const waitHarness = setup([duringWait]);
 
-    deps.sleep = async () => {
-      await deps.store.set({ [RULES_KEY]: [{ ...rule, enabled: false }] });
+    waitHarness.deps.sleep = async () => {
+      await waitHarness.deps.store.set({
+        [RULES_KEY]: [{ ...duringWait, enabled: false }],
+      });
     };
 
-    const result = await handleTabAction(deps, tabAction(), SENDER);
+    expect(
+      (await handleTabAction(waitHarness.deps, tabAction(), SENDER)).ok,
+    ).toBe(false);
+    expect(waitHarness.calls).toEqual([]);
+    expect(waitHarness.countdowns).toEqual([]);
+    expect((await waitHarness.activity())[0]).toMatchObject({
+      outcome: 'failed',
+      detail: 'The rule no longer exists or is turned off',
+    });
 
-    expect(result.ok).toBe(false);
-    expect(calls).toEqual([]);
-    expect((await activity())[0]).toMatchObject({
+    const duringCountdown = makeRule({
+      actions: [
+        { kind: 'close-tab', showCountdown: true, countdownSeconds: 4 },
+      ],
+    });
+    const cdHarness = setup([duringCountdown]);
+
+    cdHarness.deps.sleep = async () => {
+      await cdHarness.deps.store.set({
+        [RULES_KEY]: [{ ...duringCountdown, enabled: false }],
+      });
+    };
+
+    const cdMessage = tabAction();
+
+    expect((await handleTabAction(cdHarness.deps, cdMessage, SENDER)).ok).toBe(
+      false,
+    );
+    expect(cdHarness.calls).toEqual([]);
+    expect(cdHarness.countdowns).toEqual([
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: cdMessage.runId,
+          ruleId: 'rule-1',
+          closeAt: 5000,
+        },
+      },
+      {
+        tabId: 7,
+        message: {
+          type: 'close-countdown',
+          id: cdMessage.runId,
+          ruleId: 'rule-1',
+          closeAt: null,
+        },
+      },
+    ]);
+    expect((await cdHarness.activity())[0]).toMatchObject({
       outcome: 'failed',
       detail: 'The rule no longer exists or is turned off',
     });
@@ -303,6 +426,21 @@ describe('handleTabAction', () => {
     expect(result.ok).toBe(false);
     expect(entry?.outcome).toBe('failed');
     expect(entry?.detail).toContain('No tab with id 7');
+  });
+
+  test('closes immediately without a countdown when showCountdown is false', async () => {
+    const { deps, calls, slept, countdowns } = setup([
+      makeRule({
+        actions: [
+          { kind: 'close-tab', showCountdown: false, countdownSeconds: 5 },
+        ],
+      }),
+    ]);
+
+    expect((await handleTabAction(deps, tabAction(), SENDER)).ok).toBe(true);
+    expect(calls).toEqual(['remove 7']);
+    expect(slept).toEqual([]);
+    expect(countdowns).toEqual([]);
   });
 });
 

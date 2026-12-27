@@ -3,6 +3,7 @@ import {
   ACTION_RESULT_SCHEMA,
   actionFailed,
   type ActionResult,
+  CLOSE_COUNTDOWN_MESSAGE_SCHEMA,
   type Message,
 } from '../shared/messages';
 import {
@@ -11,6 +12,7 @@ import {
   RULES_KEY,
   SETTINGS_KEY,
 } from '../shared/storage';
+import { createCloseCountdown } from './countdown';
 import { createEngine } from './engine';
 import { PAGE_SCRIPTS_PORT } from '../shared/page-scripts';
 import { createPageScripts } from './page-scripts';
@@ -40,6 +42,17 @@ async function send(message: Message): Promise<ActionResult> {
     return actionFailed(String(error));
   }
 }
+
+const countdown = createCloseCountdown({
+  doc: document,
+  now: () => Date.now(),
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (handle) => {
+    if (typeof handle === 'number') {
+      clearTimeout(handle);
+    }
+  },
+});
 
 const engine = createEngine({
   doc: document,
@@ -109,6 +122,11 @@ async function refresh(): Promise<void> {
     loadRules(store),
   ]);
 
+  countdown.prune(
+    settings.enabled
+      ? new Set(rules.filter((rule) => rule.enabled).map((rule) => rule.id))
+      : new Set(),
+  );
   engine.update({ enabled: settings.enabled, rules });
   onPageChanged();
 }
@@ -129,6 +147,7 @@ function dispose(): void {
 
   disposed = true;
   engine.dispose();
+  countdown.clear();
   syncObserver();
   document.removeEventListener('DOMContentLoaded', onPageChanged);
   window.removeEventListener('load', onPageChanged);
@@ -144,9 +163,25 @@ function dispose(): void {
 const pageScripts = createPageScripts();
 
 chrome.runtime.onMessage.addListener((message: unknown, sender) => {
-  if (sender.id === chrome.runtime.id) {
-    pageScripts.update(message);
+  if (sender.id !== chrome.runtime.id) {
+    return;
   }
+
+  const countdownUpdate = safeParse(CLOSE_COUNTDOWN_MESSAGE_SCHEMA, message);
+
+  if (countdownUpdate.success) {
+    const { id, ruleId, closeAt } = countdownUpdate.output;
+
+    if (closeAt === null) {
+      countdown.stop(id);
+    } else {
+      countdown.start(id, closeAt, ruleId);
+    }
+
+    return;
+  }
+
+  pageScripts.update(message);
 });
 chrome.runtime.onConnect.addListener((port) => {
   if (
